@@ -1600,20 +1600,42 @@ function createNodeWidget(spec) {
           status()
         }
         let fillAt = 0
+        // 单文件上传：POST /api/v1/media/upload → 返回本机路径（与 kind:'file' 同端点）。
+        // 失败返回 null（此函数曾缺失定义，导致 await 抛 ReferenceError、按钮永卡「上传中…」）
+        const uploadFile = (file, name) => new Promise((resolve) => {
+          const fd = new FormData()
+          fd.append('file', file, name || file.name || 'upload.bin')
+          const xhr = new XMLHttpRequest()
+          xhr.open('POST', '/api/v1/media/upload')
+          xhr.onload = () => {
+            let body = null
+            try { body = JSON.parse(xhr.responseText) } catch (_) { body = null }
+            const path = body && body.data && body.data.path
+            resolve(xhr.status >= 200 && xhr.status < 300 && path ? path : null)
+          }
+          xhr.onerror = () => resolve(null)
+          xhr.send(fd)
+        })
         fi.addEventListener('change', async () => {
           const list = Array.from(fi.files || [])
           if (!list.length) return
           upBtn.disabled = true; upBtn.textContent = '上传中…'
-          for (const file of list) {
-            let slot = files.indexOf('')
-            if (slot === -1) { slot = fillAt % 9; fillAt++ }  // 满了就顺序覆盖
-            else fillAt = slot + 1
-            const p = await uploadFile(file, file.name || ('grid-' + slot + '.jpg'))
-            if (p) files[slot] = p
-            renderGrid()
+          let failed = 0
+          try {
+            for (const file of list) {
+              let slot = files.indexOf('')
+              if (slot === -1) { slot = fillAt % 9; fillAt++ }  // 满了就顺序覆盖
+              else fillAt = slot + 1
+              const p = await uploadFile(file, file.name || ('grid-' + slot + '.jpg'))
+              if (p) files[slot] = p
+              else failed++
+              renderGrid()
+            }
+          } finally {
+            upBtn.disabled = false; upBtn.textContent = '📁 批量上传'
+            fi.value = ''
           }
-          upBtn.disabled = false; upBtn.textContent = '📁 批量上传'
-          fi.value = ''
+          if (failed) st.textContent = '❌ ' + failed + ' 个上传失败'
         })
         upBtn.addEventListener('click', () => fi.click())
         resetBtn.addEventListener('click', () => {

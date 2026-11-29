@@ -1602,11 +1602,14 @@ function createNodeWidget(spec) {
         let fillAt = 0
         // 单文件上传：POST /api/v1/media/upload → 返回本机路径（与 kind:'file' 同端点）。
         // 失败返回 null（此函数曾缺失定义，导致 await 抛 ReferenceError、按钮永卡「上传中…」）
-        const uploadFile = (file, name) => new Promise((resolve) => {
+        const uploadFile = (file, name, onProgress) => new Promise((resolve) => {
           const fd = new FormData()
           fd.append('file', file, name || file.name || 'upload.bin')
           const xhr = new XMLHttpRequest()
           xhr.open('POST', '/api/v1/media/upload')
+          xhr.upload.onprogress = (e) => {
+            if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total)
+          }
           xhr.onload = () => {
             let body = null
             try { body = JSON.parse(xhr.responseText) } catch (_) { body = null }
@@ -1620,13 +1623,17 @@ function createNodeWidget(spec) {
           const list = Array.from(fi.files || [])
           if (!list.length) return
           upBtn.disabled = true; upBtn.textContent = '上传中…'
-          let failed = 0
+          let failed = 0, cur = 0
           try {
             for (const file of list) {
+              cur++
+              const nth = cur
               let slot = files.indexOf('')
               if (slot === -1) { slot = fillAt % 9; fillAt++ }  // 满了就顺序覆盖
               else fillAt = slot + 1
-              const p = await uploadFile(file, file.name || ('grid-' + slot + '.jpg'))
+              const p = await uploadFile(file, file.name || ('grid-' + slot + '.jpg'), (r) => {
+                st.textContent = `上传中 ${nth}/${list.length} ${file.name} ${Math.round(r * 100)}%`
+              })
               if (p) files[slot] = p
               else failed++
               renderGrid()

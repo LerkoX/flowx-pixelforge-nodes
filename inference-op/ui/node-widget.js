@@ -10,18 +10,36 @@
  * 从单行 JSON 里提取成高亮只读摘要（长文本如提示词整块换行展示）。
  */
 
+// ---- 主题语义色（浅色主题适配 P2，docs/plans/widget-light-theme-audit.md ③.4）----
+// 与 _common/widget-base.js（P1 定稿）的 NW 常量表逐行一致：var() 兜底 = 深色原值，
+// 深色观感零变化；状态色吃 Studio 已有的 --status-*。accent 色（indigo/#fb7185
+// /#34d399/#22d3ee 等）深浅两色均可读，保持不动。
 const STATUS_COLORS = {
-  idle: '#94a3b8',
-  running: '#22d3ee',
-  success: '#34d399',
-  failed: '#fb7185',
-  skipped: '#64748b',
+  idle: 'var(--status-idle, #94a3b8)',
+  running: 'var(--status-running, #22d3ee)',
+  success: 'var(--status-success, #34d399)',
+  failed: 'var(--status-error, #fb7185)',
+  skipped: 'var(--status-skipped, #64748b)',
 }
 
-const INPUT_CSS = 'width:100%;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.14);border-radius:6px;padding:4px 7px;font-size:11px;color:rgba(255,255,255,0.9);outline:none;box-sizing:border-box;font-family:inherit'
-const LABEL_CSS = 'display:block;font-size:9px;color:rgba(255,255,255,0.35);margin-bottom:2px'
+const NW = {
+  surface: 'var(--nw-surface, rgba(255,255,255,0.04))',
+  border: 'var(--nw-border, rgba(255,255,255,0.10))',
+  text: 'var(--nw-text, rgba(255,255,255,0.85))',
+  textStrong: 'var(--nw-text-strong, rgba(255,255,255,0.92))',
+  textDim: 'var(--nw-text-dim, rgba(255,255,255,0.45))',
+  textFaint: 'var(--nw-text-faint, rgba(255,255,255,0.32))',
+  inputBg: 'var(--nw-input-bg, rgba(255,255,255,0.06))',
+  inputBorder: 'var(--nw-input-border, rgba(255,255,255,0.14))',
+  btnBg: 'var(--nw-btn-bg, rgba(255,255,255,0.07))',
+  mediaBg: 'var(--nw-media-bg, rgba(0,0,0,0.30))',
+  canvasBg: 'var(--nw-canvas-bg, rgba(0,0,0,0.35))',
+}
+
+const INPUT_CSS = 'width:100%;background:' + NW.inputBg + ';border:1px solid ' + NW.inputBorder + ';border-radius:6px;padding:4px 7px;font-size:11px;color:var(--nw-text-strong, rgba(255,255,255,0.9));outline:none;box-sizing:border-box;font-family:inherit'
+const LABEL_CSS = 'display:block;font-size:9px;color:var(--nw-text-faint, rgba(255,255,255,0.35));margin-bottom:2px'
 const WIRED_CSS = 'font-size:10px;color:rgba(165,180,252,0.75);font-family:ui-monospace,Menlo,monospace;background:rgba(99,102,241,0.10);border:1px solid rgba(99,102,241,0.22);border-radius:6px;padding:3px 7px;word-break:break-all'
-const BTN_CSS = 'font-size:10px;background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.15);border-radius:6px;padding:2px 8px;color:rgba(255,255,255,0.75);cursor:pointer'
+const BTN_CSS = 'font-size:10px;background:' + NW.btnBg + ';border:1px solid var(--nw-input-border, rgba(255,255,255,0.15));border-radius:6px;padding:2px 8px;color:var(--nw-text, rgba(255,255,255,0.75));cursor:pointer'
 
 function h(tag, style, text) {
   const n = document.createElement(tag)
@@ -35,13 +53,13 @@ const isWired = (v) => typeof v === 'string' && v.indexOf('{{') >= 0
 export default function mount(el, props) {
   el.style.cssText = [
     'font-family: system-ui, sans-serif',
-    'background: rgba(255,255,255,0.04)',
-    'border: 1px solid rgba(255,255,255,0.08)',
+    'background: ' + NW.surface,
+    'border: 1px solid var(--nw-border, rgba(255,255,255,0.08))',
     'border-radius: 12px',
     'padding: 10px',
     'font-size: 11px',
     'line-height: 1.7',
-    'color: rgba(255,255,255,0.85)',
+    'color: ' + NW.text,
     'overflow: auto',
     'box-sizing: border-box',
     'height: 100%',
@@ -147,7 +165,7 @@ export default function mount(el, props) {
     ta.placeholder = '{"key": "value"}'
     ta.spellcheck = false
     const btnRow = h('div', 'display:flex;gap:6px;margin-top:3px')
-    const fmtBtn = h('button', 'font-size:10px;background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.15);border-radius:6px;padding:2px 8px;color:rgba(255,255,255,0.75);cursor:pointer', '格式化')
+    const fmtBtn = h('button', 'font-size:10px;background:' + NW.btnBg + ';border:1px solid var(--nw-input-border, rgba(255,255,255,0.15));border-radius:6px;padding:2px 8px;color:var(--nw-text, rgba(255,255,255,0.75));cursor:pointer', '格式化')
     const errLine = h('div', 'display:none;font-size:9px;color:#fb7185;margin-top:2px;word-break:break-all')
     const summary = h('div', 'margin-top:4px')
     const parse = () => {
@@ -160,7 +178,7 @@ export default function mount(el, props) {
     const chip = (key, valText, valStyle) => {
       const row = h('div', 'display:flex;gap:6px;font-size:10px;line-height:1.5;padding:2px 6px;background:rgba(52,211,153,0.06);border:1px solid rgba(52,211,153,0.15);border-radius:6px;margin-bottom:3px')
       row.append(h('span', 'color:rgba(52,211,153,0.85);font-family:ui-monospace,Menlo,monospace;flex-shrink:0', key + ':'))
-      row.append(h('span', valStyle || 'color:rgba(255,255,255,0.85);word-break:break-all', valText))
+      row.append(h('span', valStyle || 'color:' + NW.text + ';word-break:break-all', valText))
       return row
     }
     const renderSummary = () => {
@@ -173,7 +191,7 @@ export default function mount(el, props) {
         return
       }
       errLine.style.display = 'none'
-      ta.style.borderColor = 'rgba(255,255,255,0.14)'
+      ta.style.borderColor = 'var(--nw-input-border, rgba(255,255,255,0.14))'
       const obj = r.obj
       if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return
       for (const [k, v] of Object.entries(obj)) {
@@ -186,7 +204,7 @@ export default function mount(el, props) {
           // 长文本（提示词等）整块展示
           const box = h('div', 'font-size:10px;line-height:1.5;padding:3px 6px;background:rgba(251,191,36,0.07);border:1px solid rgba(251,191,36,0.25);border-radius:6px;margin-bottom:3px')
           box.append(h('span', 'color:rgba(251,191,36,0.9);font-family:ui-monospace,Menlo,monospace', k + ': '))
-          box.append(h('span', 'color:rgba(255,255,255,0.9);word-break:break-word;white-space:pre-wrap', v))
+          box.append(h('span', 'color:var(--nw-text-strong, rgba(255,255,255,0.9));word-break:break-word;white-space:pre-wrap', v))
           summary.append(box)
         } else {
           summary.append(chip(k, JSON.stringify(v)))
@@ -224,13 +242,13 @@ export default function mount(el, props) {
   const header = h('div', 'display:flex;align-items:center;gap:6px;margin-bottom:6px')
   const dot = h('span', 'width:8px;height:8px;border-radius:50%;flex-shrink:0')
   const title = h('strong', 'font-size:12px', '🧩 通用算子')
-  const statusLabel = h('span', 'color:rgba(255,255,255,0.35);margin-left:auto')
+  const statusLabel = h('span', 'color:var(--nw-text-faint, rgba(255,255,255,0.35));margin-left:auto')
   header.append(dot, title, statusLabel)
 
   // ---------- 预览/结果区（props.preview：执行中过程帧 + 完成后结果图） ----------
   // 帧经 Studio preview-frame 中转（同源 cookie 认证），点击放大 overlay。
   const prevWrap = h('div', 'display:none;margin-bottom:6px')
-  const prevImg = h('img', 'width:100%;border-radius:8px;display:block;cursor:zoom-in;background:rgba(0,0,0,0.3)')
+  const prevImg = h('img', 'width:100%;border-radius:8px;display:block;cursor:zoom-in;background:' + NW.mediaBg)
   prevImg.alt = '预览'
   let overlay = null
   prevImg.addEventListener('click', () => {
@@ -246,11 +264,11 @@ export default function mount(el, props) {
     // 帧过期（推理侧对象被驱逐/Studio 来源映射过期）→ 隐藏预览区
     prevWrap.style.display = 'none'
   })
-  const progOuter = h('div', 'height:4px;background:rgba(255,255,255,0.08);border-radius:2px;margin-top:4px;overflow:hidden')
+  const progOuter = h('div', 'height:4px;background:var(--nw-input-bg, rgba(255,255,255,0.08));border-radius:2px;margin-top:4px;overflow:hidden')
   const progInner = h('div', 'height:100%;background:#22d3ee;width:0%;transition:width .3s')
   progOuter.append(progInner)
   const prevRow = h('div', 'display:flex;align-items:center;gap:6px;margin-top:4px')
-  const prevInfo = h('span', 'font-size:9px;color:rgba(255,255,255,0.4);flex:1;word-break:break-all')
+  const prevInfo = h('span', 'font-size:9px;color:var(--nw-text-faint, rgba(255,255,255,0.4));flex:1;word-break:break-all')
   // ---- 节点级通用代理助手：第三方 API 路径语义由本节点生态自持 ----
   const nodeProxyUrl = (path, method) =>
     `/api/v1/executions/${cur.execution.id}/nodes/${encodeURIComponent(cur.nodeId)}/service-proxy?path=${encodeURIComponent(path)}&method=${method || 'GET'}`
@@ -303,7 +321,7 @@ export default function mount(el, props) {
   const replayBtn = (getOverrides) => {
     const btn = h('button', BTN_CSS + ';color:#34d399;border-color:rgba(52,211,153,0.4)', '▶ 预览')
     btn.title = '用上次执行的输入 + 当前参数重放该算子（秒级），结果直接刷新预览区'
-    const hint = h('span', 'font-size:9px;color:rgba(255,255,255,0.4);margin-left:6px')
+    const hint = h('span', 'font-size:9px;color:var(--nw-text-faint, rgba(255,255,255,0.4));margin-left:6px')
     btn.addEventListener('click', async () => {
       if (!cur.execution) { hint.textContent = '无执行实例，先运行一次'; return }
       const op = cur.outputs && cur.outputs.__op_name
@@ -347,7 +365,7 @@ export default function mount(el, props) {
   }
   const sliderRow = (label, key, min, max, dflt) => {
     const wrap = h('div', 'margin-bottom:4px')
-    const val = h('span', 'color:rgba(255,255,255,0.7);font-family:ui-monospace,Menlo,monospace', String(readInput(key, dflt)))
+    const val = h('span', 'color:var(--nw-text, rgba(255,255,255,0.7));font-family:ui-monospace,Menlo,monospace', String(readInput(key, dflt)))
     const lab = h('label', LABEL_CSS + ';display:flex;justify-content:space-between', '')
     lab.append(document.createTextNode(label), val)
     const rng = h('input', 'width:100%;accent-color:#22d3ee')
@@ -365,7 +383,7 @@ export default function mount(el, props) {
     return wrap
   }
   const checkRow = (label, key, dflt) => {
-    const wrap = h('label', 'display:flex;align-items:center;gap:6px;font-size:10px;color:rgba(255,255,255,0.75);margin-bottom:4px;cursor:pointer')
+    const wrap = h('label', 'display:flex;align-items:center;gap:6px;font-size:10px;color:var(--nw-text, rgba(255,255,255,0.75));margin-bottom:4px;cursor:pointer')
     const cb = h('input', 'accent-color:#22d3ee')
     cb.type = 'checkbox'
     cb.checked = Boolean(readInput(key, dflt))
@@ -406,7 +424,7 @@ export default function mount(el, props) {
     } else if (SAMPLE_OPS.indexOf(op) >= 0) {
       // 实时预览开关：直接映射 inputs_json 的 preview_every（5/0），不复用 checkRow
       //（checkRow 会以 label 键名写回，产生 __pe_toggle 脏键）
-      const wrap = h('label', 'display:flex;align-items:center;gap:6px;font-size:10px;color:rgba(255,255,255,0.75);margin-bottom:4px;cursor:pointer')
+      const wrap = h('label', 'display:flex;align-items:center;gap:6px;font-size:10px;color:var(--nw-text, rgba(255,255,255,0.75));margin-bottom:4px;cursor:pointer')
       const cb = h('input', 'accent-color:#22d3ee')
       cb.type = 'checkbox'
       cb.checked = readInput('preview_every', 0) > 0
@@ -428,7 +446,7 @@ export default function mount(el, props) {
     field('输出键 emit_keys（逗号分隔）', textControl('emit_keys', 'latent,image', true)),
   )
 
-  const outBox = h('div', 'color:rgba(255,255,255,0.45);word-break:break-all')
+  const outBox = h('div', 'color:' + NW.textDim + ';word-break:break-all')
 
   el.append(header, prevWrap, controls, opExtras, outBox)
 

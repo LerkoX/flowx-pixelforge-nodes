@@ -49,13 +49,13 @@ function fmtTime(ts) {
 export default function mount(el, props) {
   el.style.cssText = [
     'font-family: system-ui, sans-serif',
-    'background: rgba(255,255,255,0.04)',
-    'border: 1px solid rgba(255,255,255,0.08)',
+    'background: var(--nw-surface, rgba(255,255,255,0.04))',
+    'border: 1px solid var(--nw-border, rgba(255,255,255,0.08))',
     'border-radius: 12px',
     'padding: 10px',
     'font-size: 11px',
     'line-height: 1.6',
-    'color: rgba(255,255,255,0.85)',
+    'color: var(--nw-text, rgba(255,255,255,0.85))',
     'overflow: auto',
     'box-sizing: border-box',
     'height: 100%',
@@ -65,12 +65,12 @@ export default function mount(el, props) {
   const header = document.createElement('div')
   header.style.cssText = 'display:flex;align-items:center;gap:6px;margin-bottom:6px'
   const dot = document.createElement('span')
-  dot.style.cssText = 'width:8px;height:8px;border-radius:50%;flex-shrink:0;background:#94a3b8'
+  dot.style.cssText = 'width:8px;height:8px;border-radius:50%;flex-shrink:0;background:var(--status-idle, #94a3b8)'
   const title = document.createElement('strong')
   title.textContent = '📊 推理服务监控'
   title.style.fontSize = '12px'
   const timeLabel = document.createElement('span')
-  timeLabel.style.cssText = 'color:rgba(255,255,255,0.35);margin-left:auto;font-size:10px'
+  timeLabel.style.cssText = 'color:var(--nw-text-faint, rgba(255,255,255,0.35));margin-left:auto;font-size:10px'
   header.append(dot, title, timeLabel)
 
   const notice = document.createElement('div')
@@ -192,7 +192,7 @@ export default function mount(el, props) {
   }
 
   // ---- 各区块渲染（返回 HTML 字符串） ----
-  const DIM = 'color:rgba(255,255,255,0.4)'
+  const DIM = 'color:var(--nw-text-faint, rgba(255,255,255,0.4))'
   const WARN = 'color:#fbbf24'
 
   function secTitle(t, right) {
@@ -313,8 +313,8 @@ export default function mount(el, props) {
 
     // 状态点 + 时间戳
     if (lastErr) dot.style.background = '#fbbf24'
-    else if (snap) dot.style.background = mode === 'live' ? '#34d399' : '#94a3b8'
-    else dot.style.background = '#64748b'
+    else if (snap) dot.style.background = mode === 'live' ? 'var(--status-success, #34d399)' : 'var(--status-idle, #94a3b8)'
+    else dot.style.background = 'var(--status-skipped, #64748b)'
     timeLabel.textContent = snap
       ? (mode === 'replay' ? '执行快照 ' : '') + fmtTime(snap.ts)
       : ''
@@ -328,12 +328,12 @@ export default function mount(el, props) {
     } else if (!base && !snap) {
       notice.style.display = 'block'
       notice.style.background = 'rgba(148,163,184,0.12)'
-      notice.style.color = 'rgba(255,255,255,0.5)'
+      notice.style.color = 'var(--nw-text-dim, rgba(255,255,255,0.5))'
       notice.textContent = '未解析到服务地址：请为 service_url 绑定流水线参数或填字面量'
     } else if (mode === 'replay') {
       notice.style.display = 'block'
       notice.style.background = 'rgba(148,163,184,0.12)'
-      notice.style.color = 'rgba(255,255,255,0.5)'
+      notice.style.color = 'var(--nw-text-dim, rgba(255,255,255,0.5))'
       notice.textContent = '地址未绑定，显示节点运行时留存的快照'
     } else {
       notice.style.display = 'none'

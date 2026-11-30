@@ -49,14 +49,14 @@
     var hintEl = null
     var activeGateKey = null   // 实际使用的闸门 key（可能与选中执行不同，靠 /ext/gates 发现）
 
-    el.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding:6px;font:12px/1.5 sans-serif;color:#cdd6e4;height:100%;box-sizing:border-box;overflow:hidden'
+    el.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding:6px;font:12px/1.5 sans-serif;color:var(--nw-text, #cdd6e4);height:100%;box-sizing:border-box;overflow:hidden'
 
     var status = document.createElement('div')
-    status.style.cssText = 'font-size:12px;color:#8b98ad;white-space:pre-line'
+    status.style.cssText = 'font-size:12px;color:var(--nw-text-dim, #8b98ad);white-space:pre-line'
     el.appendChild(status)
 
     var thumb = document.createElement('img')
-    thumb.style.cssText = 'display:none;max-width:100%;border-radius:6px;background:#000;align-self:center'
+    thumb.style.cssText = 'display:none;max-width:100%;border-radius:6px;background:var(--nw-media-bg, #000);align-self:center'
     el.appendChild(thumb)
 
     var openBtn = document.createElement('button')
@@ -386,7 +386,7 @@
     }
     function mkChk(label, checked, onchange) {
       var l = document.createElement('label')
-      l.style.cssText = 'font-size:13px;display:flex;align-items:center;gap:4px;cursor:pointer;color:#cdd6e4'
+      l.style.cssText = 'font-size:13px;display:flex;align-items:center;gap:4px;cursor:pointer;color:var(--nw-text, #cdd6e4)'
       var c = document.createElement('input')
       c.type = 'checkbox'; c.checked = checked
       c.onchange = function () { onchange(c.checked) }
@@ -414,7 +414,7 @@
 
       var title = document.createElement('div')
       title.textContent = '🦴 骨架修正：拖动关键点到正确位置'
-      title.style.cssText = 'color:#fff;font-size:15px;font-weight:600'
+      title.style.cssText = 'color:var(--nw-text-strong, #fff);font-size:15px;font-weight:600'
       overlay.appendChild(title)
 
       canvas = document.createElement('canvas')
@@ -423,12 +423,12 @@
       var scale = Math.min(maxW / kp.width, maxH / kp.height)
       canvas.width = Math.round(kp.width * scale)
       canvas.height = Math.round(kp.height * scale)
-      canvas.style.cssText = 'background:#000;border-radius:8px;touch-action:none;max-width:92vw'
+      canvas.style.cssText = 'background:var(--nw-canvas-bg, #000);border-radius:8px;touch-action:none;max-width:92vw'
       ctx = canvas.getContext('2d')
       overlay.appendChild(canvas)
 
       hintEl = document.createElement('div')
-      hintEl.style.cssText = 'color:#8b98ad;font-size:13px;min-height:18px;text-align:center'
+      hintEl.style.cssText = 'color:var(--nw-text-dim, #8b98ad);font-size:13px;min-height:18px;text-align:center'
       hintEl.textContent = '点住彩色圆点拖动；「手/脸」控制是否参与绘制'
       overlay.appendChild(hintEl)
 
@@ -454,8 +454,8 @@
       bar.appendChild(mkChk('脸', showFace, function (v) { showFace = v; draw() }))
       bar.appendChild(mkChk('底图', showBg, function (v) { showBg = v; draw() }))
       var modeSel = document.createElement('select')
-      modeSel.style.cssText = 'padding:7px 8px;border-radius:8px;border:1px solid #3a4152;' +
-        'background:#1b1f2a;color:#dbe3ef;font-size:13px;cursor:pointer'
+      modeSel.style.cssText = 'padding:7px 8px;border-radius:8px;border:1px solid var(--nw-input-border, #3a4152);' +
+        'background:var(--nw-input-bg, #1b1f2a);color:var(--nw-text-strong, #dbe3ef);font-size:13px;cursor:pointer'
       ;[['bone', '🦴 骨骼约束（长度不变）'], ['pan', '↔ 整链平移'], ['free', '✋ 自由拖拽']]
         .forEach(function (o) {
           var op = document.createElement('option')

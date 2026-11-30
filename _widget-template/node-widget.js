@@ -5,12 +5,15 @@
  * 不经服务端中转，浏览器无跨域/鉴权问题；点击弹出可缩放 lightbox。
  */
 
+// 主题语义色（浅色主题适配，与 _common/widget-base.js 同口径）：flowx-studio 在
+// :root[data-theme] 注入 --nw-* / --status-* 变量；var() 第二参数 = 深色原值兜底，
+// 旧版 Studio 或深色模式下观感与硬编码时代逐色相等。lightbox 遮罩保持深色不动。
 const STATUS_COLORS = {
-  idle: '#94a3b8',
-  running: '#22d3ee',
-  success: '#34d399',
-  failed: '#fb7185',
-  skipped: '#64748b',
+  idle: 'var(--status-idle, #94a3b8)',
+  running: 'var(--status-running, #22d3ee)',
+  success: 'var(--status-success, #34d399)',
+  failed: 'var(--status-error, #fb7185)',
+  skipped: 'var(--status-skipped, #64748b)',
 }
 
 function h(tag, style, text) {
@@ -104,21 +107,21 @@ function buildImageLightbox(src, caption, onClose) {
 
   const closeBtn = h('button', [
     'position:absolute', 'top:14px', 'right:16px', 'width:34px', 'height:34px',
-    'border-radius:50%', 'border:1px solid rgba(255,255,255,0.25)',
-    'background:rgba(255,255,255,0.10)', 'color:rgba(255,255,255,0.85)',
+    'border-radius:50%', 'border:1px solid var(--nw-input-border, rgba(255,255,255,0.25))',
+    'background:var(--nw-btn-bg, rgba(255,255,255,0.10))', 'color:var(--nw-text, rgba(255,255,255,0.85))',
     'font-size:16px', 'line-height:1', 'cursor:pointer', 'z-index:2',
   ].join(';'), '✕')
   closeBtn.title = '关闭（Esc）'
   closeBtn.addEventListener('click', (e) => { e.stopPropagation(); onClose && onClose() })
   const hint = h('div', [
     'position:absolute', 'top:16px', 'left:16px', 'font-size:10px',
-    'color:rgba(255,255,255,0.4)', 'pointer-events:none',
+    'color:var(--nw-text-faint, rgba(255,255,255,0.4))', 'pointer-events:none',
   ].join(';'), '滚轮 / 双指捏合缩放 · 双击 1x↔3x · 放大后拖动平移')
   overlay.append(big, closeBtn, hint)
   if (caption) {
     overlay.append(h('div', [
       'position:absolute', 'left:0', 'right:0', 'bottom:12px', 'text-align:center',
-      'font-size:10px', 'color:rgba(255,255,255,0.45)', 'pointer-events:none',
+      'font-size:10px', 'color:var(--nw-text-dim, rgba(255,255,255,0.45))', 'pointer-events:none',
       'padding:0 16px', 'word-break:break-all',
     ].join(';'), caption))
   }
@@ -134,13 +137,13 @@ function buildImageLightbox(src, caption, onClose) {
 export default function mount(el, props) {
   el.style.cssText = [
     'font-family: system-ui, sans-serif',
-    'background: rgba(255,255,255,0.04)',
-    'border: 1px solid rgba(255,255,255,0.08)',
+    'background: var(--nw-surface, rgba(255,255,255,0.04))',
+    'border: 1px solid var(--nw-border, rgba(255,255,255,0.08))',
     'border-radius: 12px',
     'padding: 10px',
     'font-size: 11px',
     'line-height: 1.7',
-    'color: rgba(255,255,255,0.85)',
+    'color: var(--nw-text, rgba(255,255,255,0.85))',
     'overflow: auto',
     'box-sizing: border-box',
     'height: 100%',
@@ -158,17 +161,17 @@ export default function mount(el, props) {
   title.textContent = '__ICON__ __TITLE__'
   title.style.fontSize = '12px'
   const statusLabel = document.createElement('span')
-  statusLabel.style.cssText = 'color:rgba(255,255,255,0.35);margin-left:auto'
+  statusLabel.style.cssText = 'color:var(--nw-text-faint, rgba(255,255,255,0.35));margin-left:auto'
   header.append(dot, title, statusLabel)
 
   // 结果缩略图预览区
   const imgWrap = document.createElement('div')
   imgWrap.style.cssText = [
     'flex:1', 'min-height:60px', 'display:flex', 'align-items:center', 'justify-content:center',
-    'background:rgba(0,0,0,0.25)', 'border-radius:8px', 'overflow:hidden', 'margin-bottom:6px',
+    'background:var(--nw-canvas-bg, rgba(0,0,0,0.25))', 'border-radius:8px', 'overflow:hidden', 'margin-bottom:6px',
   ].join(';')
   const placeholder = document.createElement('span')
-  placeholder.style.cssText = 'color:rgba(255,255,255,0.25);font-size:10px;padding:8px;text-align:center'
+  placeholder.style.cssText = 'color:var(--nw-text-faint, rgba(255,255,255,0.25));font-size:10px;padding:8px;text-align:center'
   placeholder.textContent = '执行后显示结果预览'
   const img = document.createElement('img')
   img.style.cssText = 'max-width:100%;max-height:100%;object-fit:contain;display:none'
@@ -206,7 +209,7 @@ export default function mount(el, props) {
   })
 
   const infoLine = document.createElement('div')
-  infoLine.style.cssText = 'color:rgba(255,255,255,0.45);word-break:break-all;font-size:10px;flex-shrink:0'
+  infoLine.style.cssText = 'color:var(--nw-text-dim, rgba(255,255,255,0.45));word-break:break-all;font-size:10px;flex-shrink:0'
 
   // 布局顺序（与 _common/widget-base.js 一致，图像预览置顶）：状态行 → 结果预览 → 说明行
   el.append(header, imgWrap, infoLine)

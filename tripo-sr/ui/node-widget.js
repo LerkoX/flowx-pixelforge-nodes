@@ -4688,9 +4688,9 @@
  */
 (function () {
   function mount(el, props) {
-    el.style.cssText += ';display:flex;flex-direction:column;overflow:hidden;background:#14171c;border-radius:8px'
+    el.style.cssText += ';display:flex;flex-direction:column;overflow:hidden;background:var(--nw-surface, #14171c);border-radius:8px'
     var status = document.createElement('div')
-    status.style.cssText = 'padding:4px 8px;font-size:11px;color:#9aa4b2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'
+    status.style.cssText = 'padding:4px 8px;font-size:11px;color:var(--nw-text-dim, #9aa4b2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis'
     status.textContent = '等待执行…'
     var canvasBox = document.createElement('div')
     canvasBox.style.cssText = 'flex:1;min-height:0;position:relative'
@@ -4701,7 +4701,7 @@
     var dlBtn = document.createElement('a')
     dlBtn.textContent = '⬇ 下载'
     dlBtn.style.cssText = 'font-size:11px;color:#7cc4ff;text-decoration:none;cursor:pointer;display:none'
-    reloadBtn.style.cssText = 'font-size:11px;background:#2a2f38;color:#c9d2dd;border:1px solid #3a4150;border-radius:4px;padding:2px 8px;cursor:pointer'
+    reloadBtn.style.cssText = 'font-size:11px;background:var(--nw-btn-bg, #2a2f38);color:var(--nw-text, #c9d2dd);border:1px solid var(--nw-input-border, #3a4150);border-radius:4px;padding:2px 8px;cursor:pointer'
     bar.appendChild(reloadBtn); bar.appendChild(dlBtn)
     el.appendChild(status); el.appendChild(canvasBox); el.appendChild(bar)
 

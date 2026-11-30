@@ -63,17 +63,59 @@
  *   输出。未启用的块 display:none 不占位。
  */
 
+// ---- 主题语义色（浅色主题适配 P2，docs/plans/widget-light-theme-audit.md ③.4）----
+// flowx-studio 在 :root[data-theme='dark'|'light'] 注入 --nw-* 变量；var() 第二
+// 参数 = 深色原值兜底：旧版 Studio（未注入变量）或深色模式下观感与硬编码时代
+// 逐色相等。状态色吃 Studio 已有的 --status-*。常量表与 _common/widget-base.js
+// （P1 定稿）逐行一致。全屏弹层遮罩（lightbox 等影院模式深色区）保持深色不动，
+// 仅文字/按钮变量化；accent 色（#22d3ee/#a5b4fc/#fb7185/#34d399/#f472b6 等）
+// 深浅两色下均可读，保持不动。
 const STATUS_COLORS = {
-  idle: '#94a3b8',
-  running: '#22d3ee',
-  success: '#34d399',
-  failed: '#fb7185',
-  skipped: '#64748b',
+  idle: 'var(--status-idle, #94a3b8)',
+  running: 'var(--status-running, #22d3ee)',
+  success: 'var(--status-success, #34d399)',
+  failed: 'var(--status-error, #fb7185)',
+  skipped: 'var(--status-skipped, #64748b)',
 }
 
-const INPUT_CSS = 'width:100%;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.14);border-radius:6px;padding:4px 7px;font-size:11px;color:rgba(255,255,255,0.9);outline:none;box-sizing:border-box;font-family:inherit'
-const LABEL_CSS = 'display:block;font-size:9px;color:rgba(255,255,255,0.35);margin-bottom:2px'
-const BTN_CSS = 'font-size:10px;background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.15);border-radius:6px;padding:2px 8px;color:rgba(255,255,255,0.75);cursor:pointer'
+const NW = {
+  surface: 'var(--nw-surface, rgba(255,255,255,0.04))',
+  border: 'var(--nw-border, rgba(255,255,255,0.10))',
+  text: 'var(--nw-text, rgba(255,255,255,0.85))',
+  textStrong: 'var(--nw-text-strong, rgba(255,255,255,0.92))',
+  textDim: 'var(--nw-text-dim, rgba(255,255,255,0.45))',
+  textFaint: 'var(--nw-text-faint, rgba(255,255,255,0.32))',
+  inputBg: 'var(--nw-input-bg, rgba(255,255,255,0.06))',
+  inputBorder: 'var(--nw-input-border, rgba(255,255,255,0.14))',
+  btnBg: 'var(--nw-btn-bg, rgba(255,255,255,0.07))',
+  mediaBg: 'var(--nw-media-bg, rgba(0,0,0,0.30))',
+  canvasBg: 'var(--nw-canvas-bg, rgba(0,0,0,0.35))',
+}
+
+// canvas 2D 绘制不吃 CSS 变量：绘制时经 getComputedStyle 动态解析（解析失败
+// 回退深色原值）。nwAlpha 取变量 RGB 通道覆写透明度——网格线等「正文色的低
+// 透明度版」场景深浅主题自动跟随。
+function nwVar(name, fallback) {
+  try {
+    const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+    return v || fallback
+  } catch (_) { return fallback }
+}
+function nwAlpha(name, alpha, fallback) {
+  const raw = nwVar(name, '')
+  let m = raw.match(/^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/)
+  if (m) return 'rgba(' + m[1] + ',' + m[2] + ',' + m[3] + ',' + alpha + ')'
+  m = raw.match(/^#([0-9a-fA-F]{6})$/)
+  if (m) {
+    const n = parseInt(m[1], 16)
+    return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + alpha + ')'
+  }
+  return fallback
+}
+
+const INPUT_CSS = 'width:100%;background:' + NW.inputBg + ';border:1px solid ' + NW.inputBorder + ';border-radius:6px;padding:4px 7px;font-size:11px;color:var(--nw-text-strong, rgba(255,255,255,0.9));outline:none;box-sizing:border-box;font-family:inherit'
+const LABEL_CSS = 'display:block;font-size:9px;color:var(--nw-text-faint, rgba(255,255,255,0.35));margin-bottom:2px'
+const BTN_CSS = 'font-size:10px;background:' + NW.btnBg + ';border:1px solid var(--nw-input-border, rgba(255,255,255,0.15));border-radius:6px;padding:2px 8px;color:var(--nw-text, rgba(255,255,255,0.75));cursor:pointer'
 const WIRED_INPUT_CSS = 'width:100%;background:rgba(99,102,241,0.08);border:1px solid rgba(99,102,241,0.25);border-radius:6px;padding:4px 7px;font-size:10px;color:rgba(165,180,252,0.95);outline:none;box-sizing:border-box;font-family:ui-monospace,Menlo,monospace'
 
 function h(tag, style, text) {
@@ -177,21 +219,21 @@ function buildImageLightbox(src, caption, onClose) {
 
   const closeBtn = h('button', [
     'position:absolute', 'top:14px', 'right:16px', 'width:34px', 'height:34px',
-    'border-radius:50%', 'border:1px solid rgba(255,255,255,0.25)',
-    'background:rgba(255,255,255,0.10)', 'color:rgba(255,255,255,0.85)',
+    'border-radius:50%', 'border:1px solid var(--nw-input-border, rgba(255,255,255,0.25))',
+    'background:var(--nw-btn-bg, rgba(255,255,255,0.10))', 'color:' + NW.text,
     'font-size:16px', 'line-height:1', 'cursor:pointer', 'z-index:2',
   ].join(';'), '✕')
   closeBtn.title = '关闭（Esc）'
   closeBtn.addEventListener('click', (e) => { e.stopPropagation(); onClose && onClose() })
   const hint = h('div', [
     'position:absolute', 'top:16px', 'left:16px', 'font-size:10px',
-    'color:rgba(255,255,255,0.4)', 'pointer-events:none',
+    'color:var(--nw-text-faint, rgba(255,255,255,0.4))', 'pointer-events:none',
   ].join(';'), '滚轮 / 双指捏合缩放 · 双击 1x↔3x · 放大后拖动平移')
   overlay.append(big, closeBtn, hint)
   if (caption) {
     overlay.append(h('div', [
       'position:absolute', 'left:0', 'right:0', 'bottom:12px', 'text-align:center',
-      'font-size:10px', 'color:rgba(255,255,255,0.45)', 'pointer-events:none',
+      'font-size:10px', 'color:' + NW.textDim, 'pointer-events:none',
       'padding:0 16px', 'word-break:break-all',
     ].join(';'), caption))
   }
@@ -226,8 +268,8 @@ function buildVideoLightbox(src, caption, startTime, onClose) {
 
   const LB_BTN_CSS = [
     'position:absolute', 'width:34px', 'height:34px',
-    'border-radius:50%', 'border:1px solid rgba(255,255,255,0.25)',
-    'background:rgba(255,255,255,0.10)', 'color:rgba(255,255,255,0.85)',
+    'border-radius:50%', 'border:1px solid var(--nw-input-border, rgba(255,255,255,0.25))',
+    'background:var(--nw-btn-bg, rgba(255,255,255,0.10))', 'color:' + NW.text,
     'font-size:16px', 'line-height:1', 'cursor:pointer', 'z-index:2',
   ].join(';')
   const closeBtn = h('button', LB_BTN_CSS + ';top:14px;right:16px', '✕')
@@ -245,7 +287,7 @@ function buildVideoLightbox(src, caption, startTime, onClose) {
   if (caption) {
     overlay.append(h('div', [
       'position:absolute', 'left:0', 'right:0', 'bottom:10px', 'text-align:center',
-      'font-size:10px', 'color:rgba(255,255,255,0.45)', 'pointer-events:none',
+      'font-size:10px', 'color:' + NW.textDim, 'pointer-events:none',
       'padding:0 16px', 'word-break:break-all',
     ].join(';'), caption))
   }
@@ -260,13 +302,13 @@ function createNodeWidget(spec) {
   return function mount(el, props) {
     el.style.cssText = [
       'font-family: system-ui, sans-serif',
-      'background: rgba(255,255,255,0.04)',
-      'border: 1px solid rgba(255,255,255,0.08)',
+      'background: ' + NW.surface,
+      'border: 1px solid var(--nw-border, rgba(255,255,255,0.08))',
       'border-radius: 12px',
       'padding: 10px',
       'font-size: 11px',
       'line-height: 1.7',
-      'color: rgba(255,255,255,0.85)',
+      'color: ' + NW.text,
       'overflow: auto',
       'box-sizing: border-box',
       'height: 100%',
@@ -377,13 +419,13 @@ function createNodeWidget(spec) {
       const bar = h('div', 'display:flex;align-items:center;gap:5px;margin-top:3px')
       const pick = h('button', BTN_CSS + ';color:#a5b4fc;border-color:rgba(165,180,252,0.4)', '📁 选择文件')
       pick.title = '从本机选择文件上传到 FlowX（也可直接把文件拖到这里）'
-      const status = h('span', 'font-size:9px;color:rgba(255,255,255,0.45);flex:1;line-height:1.3;word-break:break-all')
+      const status = h('span', 'font-size:9px;color:' + NW.textDim + ';flex:1;line-height:1.3;word-break:break-all')
       const picker = h('input', 'display:none')
       picker.type = 'file'
       if (f.accept) picker.accept = f.accept
       bar.append(pick, status)
 
-      const img = h('img', 'display:none;margin-top:4px;max-width:100%;max-height:120px;border-radius:6px;cursor:zoom-in;background:rgba(0,0,0,0.3)')
+      const img = h('img', 'display:none;margin-top:4px;max-width:100%;max-height:120px;border-radius:6px;cursor:zoom-in;background:' + NW.mediaBg)
       const vid = h('video', 'display:none;margin-top:4px;max-width:100%;max-height:120px;border-radius:6px;background:#000')
       vid.controls = true
       vid.muted = true
@@ -479,7 +521,7 @@ function createNodeWidget(spec) {
 
     const sliderControl = (f) => {
       const wrap = h('div', '')
-      const val = h('span', 'color:rgba(255,255,255,0.7);font-family:ui-monospace,Menlo,monospace', String(readParam(f.key, f.default)))
+      const val = h('span', 'color:var(--nw-text, rgba(255,255,255,0.7));font-family:ui-monospace,Menlo,monospace', String(readParam(f.key, f.default)))
       const lab = h('label', LABEL_CSS + ';display:flex;justify-content:space-between', '')
       lab.append(document.createTextNode(f.label), val)
       const rng = h('input', 'width:100%;accent-color:#22d3ee')
@@ -498,7 +540,7 @@ function createNodeWidget(spec) {
     }
 
     const checkControl = (f) => {
-      const wrap = h('label', 'display:flex;align-items:center;gap:6px;font-size:10px;color:rgba(255,255,255,0.75);cursor:pointer')
+      const wrap = h('label', 'display:flex;align-items:center;gap:6px;font-size:10px;color:var(--nw-text, rgba(255,255,255,0.75));cursor:pointer')
       const cb = h('input', 'accent-color:#22d3ee')
       cb.type = 'checkbox'
       const parse = (v) => v === true || v === 'true' || v === '1' || v === 1
@@ -538,7 +580,7 @@ function createNodeWidget(spec) {
       const sel = h('select', INPUT_CSS + ';flex:1')
       const refreshBtn = h('button', BTN_CSS, '⟳')
       refreshBtn.title = '刷新模型列表'
-      const hint = h('div', 'font-size:9px;color:rgba(255,255,255,0.35);margin-top:2px', '模型列表加载中…')
+      const hint = h('div', 'font-size:9px;color:var(--nw-text-faint, rgba(255,255,255,0.35));margin-top:2px', '模型列表加载中…')
       const curVal = () => String(readParam(f.key, f.default !== undefined ? f.default : ''))
       let loaded = false
       const setOptions = (names) => {
@@ -553,7 +595,7 @@ function createNodeWidget(spec) {
       }
       const load = async () => {
         hint.textContent = '模型列表加载中…'
-        hint.style.color = 'rgba(255,255,255,0.35)'
+        hint.style.color = 'var(--nw-text-faint, rgba(255,255,255,0.35))'
         // 这次查询由 Studio 宿主机发起（不是节点自己）：docker 节点的
         // service_url 是容器内网地址（如 172.17.0.1:8100），Studio 取不到，
         // 所以优先用 service_url_host（画布侧可达地址，通常绑公网隧道）
@@ -637,12 +679,12 @@ function createNodeWidget(spec) {
 
     const curvesControl = (f) => {
       const wrap = h('div', '')
-      const cv = h('canvas', 'width:100%;height:' + CURVE_H + 'px;border-radius:6px;background:rgba(0,0,0,0.35);border:1px solid rgba(255,255,255,0.12);touch-action:none;cursor:crosshair;display:block')
-      const val = h('div', 'font-size:9px;color:rgba(255,255,255,0.5);font-family:ui-monospace,Menlo,monospace;margin-top:3px;word-break:break-all')
+      const cv = h('canvas', 'width:100%;height:' + CURVE_H + 'px;border-radius:6px;background:' + NW.canvasBg + ';border:1px solid var(--nw-border, rgba(255,255,255,0.12));touch-action:none;cursor:crosshair;display:block')
+      const val = h('div', 'font-size:9px;color:var(--nw-text-dim, rgba(255,255,255,0.5));font-family:ui-monospace,Menlo,monospace;margin-top:3px;word-break:break-all')
       const btns = h('div', 'display:flex;gap:4px;margin-top:4px')
       const reset = h('button', BTN_CSS, '↺ 对角复位')
       const inv = h('button', BTN_CSS, '⇅ 反相')
-      const hint = h('div', 'font-size:9px;color:rgba(255,255,255,0.3);margin-top:3px',
+      const hint = h('div', 'font-size:9px;color:var(--nw-text-faint, rgba(255,255,255,0.3));margin-top:3px',
         '拖拽控制点 · 空白双击加点 · 双击点删除')
       let pts = parseCurve(readParam(f.key, f.default))
       let drag = -1
@@ -675,13 +717,13 @@ function createNodeWidget(spec) {
         const g = cv.getContext('2d')
         g.setTransform(dpr, 0, 0, dpr, 0, 0)
         g.clearRect(0, 0, CURVE_W, CURVE_H)
-        g.strokeStyle = 'rgba(255,255,255,0.07)'
+        g.strokeStyle = nwAlpha('--nw-text', 0.07, 'rgba(255,255,255,0.07)')
         g.lineWidth = 1
         for (let i = 1; i < 4; i++) {
           g.beginPath(); g.moveTo(i * CURVE_W / 4, 0); g.lineTo(i * CURVE_W / 4, CURVE_H); g.stroke()
           g.beginPath(); g.moveTo(0, i * CURVE_H / 4); g.lineTo(CURVE_W, i * CURVE_H / 4); g.stroke()
         }
-        g.strokeStyle = 'rgba(255,255,255,0.16)'
+        g.strokeStyle = nwAlpha('--nw-text', 0.16, 'rgba(255,255,255,0.16)')
         g.beginPath(); g.moveTo(0, CURVE_H); g.lineTo(CURVE_W, 0); g.stroke()
         const lut = lutOf()
         g.strokeStyle = '#22d3ee'
@@ -792,12 +834,12 @@ function createNodeWidget(spec) {
     const header = h('div', 'display:flex;align-items:center;gap:6px;margin-bottom:6px')
     const dot = h('span', 'width:8px;height:8px;border-radius:50%;flex-shrink:0')
     const title = h('strong', 'font-size:12px', (spec.icon || '🧩') + ' ' + (spec.title || ''))
-    const statusLabel = h('span', 'color:rgba(255,255,255,0.35);margin-left:auto')
+    const statusLabel = h('span', 'color:var(--nw-text-faint, rgba(255,255,255,0.35));margin-left:auto')
     header.append(dot, title, statusLabel)
 
     // ---- 预览/结果区（过程帧 + 完成帧 + 进度条 + 中断 + 点击放大） ----
     const prevWrap = h('div', 'display:none;margin-bottom:6px')
-    const prevImg = h('img', 'width:100%;border-radius:8px;display:block;cursor:zoom-in;background:rgba(0,0,0,0.3)')
+    const prevImg = h('img', 'width:100%;border-radius:8px;display:block;cursor:zoom-in;background:' + NW.mediaBg)
     prevImg.alt = '预览'
     let overlay = null
     prevImg.addEventListener('click', () => {
@@ -810,7 +852,7 @@ function createNodeWidget(spec) {
       document.body.append(overlay)
     })
     prevImg.addEventListener('error', () => { prevWrap.style.display = 'none' })
-    const progOuter = h('div', 'height:4px;background:rgba(255,255,255,0.08);border-radius:2px;margin-top:4px;overflow:hidden')
+    const progOuter = h('div', 'height:4px;background:var(--nw-input-bg, rgba(255,255,255,0.08));border-radius:2px;margin-top:4px;overflow:hidden')
     const progInner = h('div', 'height:100%;background:#22d3ee;width:0%;transition:width .3s')
     progOuter.append(progInner)
     // ---- 设计期通用代理助手：base 由调用方显式给定（Studio 只做认证转发，
@@ -856,7 +898,7 @@ function createNodeWidget(spec) {
     }
 
     const prevRow = h('div', 'display:flex;align-items:center;gap:6px;margin-top:4px')
-    const prevInfo = h('span', 'font-size:9px;color:rgba(255,255,255,0.4);flex:1;word-break:break-all')
+    const prevInfo = h('span', 'font-size:9px;color:var(--nw-text-faint, rgba(255,255,255,0.4));flex:1;word-break:break-all')
     const stopBtn = h('button', BTN_CSS + ';color:#fb7185;border-color:rgba(251,113,133,0.4)', '■ 中断')
     stopBtn.title = '中断该节点在第三方服务上的运行中任务（经节点级通用代理 POST /interrupt）'
     stopBtn.addEventListener('click', async () => {
@@ -883,7 +925,7 @@ function createNodeWidget(spec) {
     // ---- 前后对比区（compareInput）：输入图 vs 结果帧，拖拽分割线 ----
     const cmpWrap = h('div', 'display:none;margin-bottom:6px')
     if (spec.compareInput) {
-      const box = h('div', 'position:relative;width:100%;border-radius:8px;overflow:hidden;background:rgba(0,0,0,0.3);user-select:none;touch-action:none')
+      const box = h('div', 'position:relative;width:100%;border-radius:8px;overflow:hidden;background:' + NW.mediaBg + ';user-select:none;touch-action:none')
       const afterImg = h('img', 'width:100%;display:block;pointer-events:none')   // 结果（底层全显）
       const beforeWrap = h('div', 'position:absolute;inset:0;overflow:hidden;pointer-events:none')
       const beforeImg = h('img', 'width:100%;display:block;pointer-events:none')  // 输入（顶层被裁）
@@ -891,10 +933,10 @@ function createNodeWidget(spec) {
       const divider = h('div', 'position:absolute;top:0;bottom:0;width:2px;background:#22d3ee;cursor:ew-resize;box-shadow:0 0 6px rgba(34,211,238,0.8)')
       const knob = h('div', 'position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:18px;height:18px;border-radius:50%;background:#22d3ee;color:#0b1220;font-size:10px;display:flex;align-items:center;justify-content:center;pointer-events:none', '⇄')
       divider.append(knob)
-      const tagL = h('span', 'position:absolute;left:4px;top:4px;font-size:9px;background:rgba(0,0,0,0.55);border-radius:4px;padding:1px 5px;color:rgba(255,255,255,0.85);pointer-events:none', '原图')
-      const tagR = h('span', 'position:absolute;right:4px;top:4px;font-size:9px;background:rgba(0,0,0,0.55);border-radius:4px;padding:1px 5px;color:rgba(255,255,255,0.85);pointer-events:none', '结果')
+      const tagL = h('span', 'position:absolute;left:4px;top:4px;font-size:9px;background:var(--nw-media-bg, rgba(0,0,0,0.55));border-radius:4px;padding:1px 5px;color:' + NW.text + ';pointer-events:none', '原图')
+      const tagR = h('span', 'position:absolute;right:4px;top:4px;font-size:9px;background:var(--nw-media-bg, rgba(0,0,0,0.55));border-radius:4px;padding:1px 5px;color:' + NW.text + ';pointer-events:none', '结果')
       box.append(afterImg, beforeWrap, divider, tagL, tagR)
-      const cmpHint = h('div', 'font-size:9px;color:rgba(255,255,255,0.35);margin-top:2px')
+      const cmpHint = h('div', 'font-size:9px;color:var(--nw-text-faint, rgba(255,255,255,0.35));margin-top:2px')
       cmpWrap.append(box, cmpHint)
       let ratio = 0.5
       const applyRatio = () => {
@@ -955,11 +997,11 @@ function createNodeWidget(spec) {
       let refW = 512, refH = 512
       let baseImg = null, baseFor = ''
       let thumbKey = ''
-      const thumb = h('canvas', 'width:100%;border-radius:8px;display:block;background:#0b1220')
+      const thumb = h('canvas', 'width:100%;border-radius:8px;display:block;background:var(--nw-canvas-bg, #0b1220)')
       const bar = h('div', 'display:flex;align-items:center;gap:6px;margin-top:4px')
       const editBtn = h('button', BTN_CSS + ';color:#f472b6;border-color:rgba(244,114,182,0.4)', '✏️ 编辑蒙版')
       editBtn.title = '打开蒙版编辑器：笔刷/矩形涂抹重绘区域（白=重绘、黑=保留），橡皮修正'
-      const paintHint = h('span', 'font-size:9px;color:rgba(255,255,255,0.4);flex:1;line-height:1.4')
+      const paintHint = h('span', 'font-size:9px;color:var(--nw-text-faint, rgba(255,255,255,0.4));flex:1;line-height:1.4')
       bar.append(editBtn, paintHint)
       paintWrap.append(thumb, bar)
       paintWrap.style.display = 'block'
@@ -1016,7 +1058,7 @@ function createNodeWidget(spec) {
         const H = Math.max(1, Math.round(refH * k))
         if (thumb.width !== W || thumb.height !== H) { thumb.width = W; thumb.height = H }
         const ctx = thumb.getContext('2d')
-        ctx.fillStyle = '#0b1220'
+        ctx.fillStyle = nwVar('--nw-canvas-bg', '#0b1220')
         ctx.fillRect(0, 0, W, H)
         if (baseImg) ctx.drawImage(baseImg, 0, 0, W, H)
         if (strokes.length) {
@@ -1065,8 +1107,8 @@ function createNodeWidget(spec) {
         }
         const syncTools = () => {
           for (const id of Object.keys(toolBtns)) {
-            toolBtns[id].style.borderColor = id === tool ? '#f472b6' : 'rgba(255,255,255,0.15)'
-            toolBtns[id].style.color = id === tool ? '#f472b6' : 'rgba(255,255,255,0.75)'
+            toolBtns[id].style.borderColor = id === tool ? '#f472b6' : 'var(--nw-input-border, rgba(255,255,255,0.15))'
+            toolBtns[id].style.color = id === tool ? '#f472b6' : 'var(--nw-text, rgba(255,255,255,0.75))'
           }
         }
         tb.append(
@@ -1074,7 +1116,7 @@ function createNodeWidget(spec) {
           mkTool('rect', '⬜ 矩形', '拖框填充重绘区域'),
           mkTool('erase', '◻ 橡皮', '擦除已涂区域'),
         )
-        const sizeLab = h('span', 'font-size:10px;color:rgba(255,255,255,0.5)', '笔刷 ' + brushSize)
+        const sizeLab = h('span', 'font-size:10px;color:var(--nw-text-dim, rgba(255,255,255,0.5))', '笔刷 ' + brushSize)
         const sizeRng = h('input', 'width:90px;accent-color:#f472b6')
         sizeRng.type = 'range'; sizeRng.min = 4; sizeRng.max = 200; sizeRng.step = 1; sizeRng.value = brushSize
         sizeRng.addEventListener('input', () => { brushSize = Number(sizeRng.value); sizeLab.textContent = '笔刷 ' + brushSize })
@@ -1122,18 +1164,18 @@ function createNodeWidget(spec) {
         }
         const drawBase = () => {
           const ctx = bcv.getContext('2d')
-          ctx.fillStyle = '#0b1220'
+          ctx.fillStyle = nwVar('--nw-canvas-bg', '#0b1220')
           ctx.fillRect(0, 0, bcv.width, bcv.height)
           if (baseImg) { ctx.drawImage(baseImg, 0, 0, bcv.width, bcv.height); return }
           // 空白参照：网格底 + 提示
-          ctx.strokeStyle = 'rgba(255,255,255,0.06)'
+          ctx.strokeStyle = nwAlpha('--nw-text', 0.06, 'rgba(255,255,255,0.06)')
           ctx.lineWidth = 1
           const step = Math.max(8, Math.round(64 * bcv.width / W0))
           ctx.beginPath()
           for (let x = step; x < bcv.width; x += step) { ctx.moveTo(x, 0); ctx.lineTo(x, bcv.height) }
           for (let y = step; y < bcv.height; y += step) { ctx.moveTo(0, y); ctx.lineTo(bcv.width, y) }
           ctx.stroke()
-          ctx.fillStyle = 'rgba(255,255,255,0.35)'
+          ctx.fillStyle = nwVar('--nw-text-faint', 'rgba(255,255,255,0.35)')
           ctx.font = Math.round(bcv.width / 24) + 'px sans-serif'
           ctx.textAlign = 'center'
           ctx.fillText(`空白参照 ${W0}×${H0}`, bcv.width / 2, bcv.height / 2 - 8)
@@ -1327,7 +1369,7 @@ function createNodeWidget(spec) {
     if (spec.replay && spec.replay.length) {
       const btn = h('button', BTN_CSS + ';color:#34d399;border-color:rgba(52,211,153,0.4)', '▶ 预览')
       btn.title = '用上次执行的输入 + 当前参数重放该算子（秒级），结果直接刷新预览区'
-      const hint = h('span', 'font-size:9px;color:rgba(255,255,255,0.4);margin-left:6px')
+      const hint = h('span', 'font-size:9px;color:var(--nw-text-faint, rgba(255,255,255,0.4));margin-left:6px')
       const overrides = () => {
         const o = {}
         for (const key of spec.replay) {
@@ -1389,7 +1431,7 @@ function createNodeWidget(spec) {
     const peRow = h('div', 'margin-bottom:6px;display:none')
     if (spec.previewEveryKey) {
       const k = spec.previewEveryKey
-      const wrap = h('label', 'display:flex;align-items:center;gap:6px;font-size:10px;color:rgba(255,255,255,0.75);cursor:pointer')
+      const wrap = h('label', 'display:flex;align-items:center;gap:6px;font-size:10px;color:var(--nw-text, rgba(255,255,255,0.75));cursor:pointer')
       const cb = h('input', 'accent-color:#22d3ee')
       cb.type = 'checkbox'
       const cur_ = () => Number(readParam(k, 0)) > 0
@@ -1403,7 +1445,7 @@ function createNodeWidget(spec) {
 
     // ---- 参数控件区（advanced:true 的字段收进折叠区，保持节点紧凑）----
     const controls = h('div', 'margin-bottom:6px')
-    const advBox = h('div', 'display:none;margin:2px 0 6px;padding:5px 6px;border:1px solid rgba(255,255,255,0.08);border-radius:6px')
+    const advBox = h('div', 'display:none;margin:2px 0 6px;padding:5px 6px;border:1px solid var(--nw-border, rgba(255,255,255,0.08));border-radius:6px')
     let advCount = 0
     for (const f of spec.fields || []) {
       const c = controlOf(f)
@@ -1424,7 +1466,7 @@ function createNodeWidget(spec) {
     // 直读 FlowX 所在机器的本地文件（Studio 同源媒体端点），图片点击进可缩放
     // lightbox，视频内嵌播放 + ⛶ 放大。与 preview 帧互补：preview 是执行过程
     // 帧（推理服务内存缓冲，易失），本区是落盘结果/参数源文件（持久）。
-    const mediaBox = h('div', 'display:none;position:relative;margin-bottom:4px;border-radius:8px;overflow:hidden;background:rgba(0,0,0,0.3)')
+    const mediaBox = h('div', 'display:none;position:relative;margin-bottom:4px;border-radius:8px;overflow:hidden;background:' + NW.mediaBg)
     const mediaImg = h('img', 'display:none;width:100%;border-radius:8px;cursor:zoom-in')
     const mediaVideo = h('video', 'display:none;width:100%;background:#000;border-radius:8px')
     mediaVideo.controls = true
@@ -1433,9 +1475,9 @@ function createNodeWidget(spec) {
     mediaVideo.playsInline = true
     const mediaExpand = h('button', BTN_CSS + ';position:absolute;top:6px;right:6px;display:none', '⛶')
     mediaExpand.title = '放大播放'
-    const mediaPlaceholder = h('div', 'padding:14px 8px;text-align:center;font-size:10px;color:rgba(255,255,255,0.3)')
+    const mediaPlaceholder = h('div', 'padding:14px 8px;text-align:center;font-size:10px;color:var(--nw-text-faint, rgba(255,255,255,0.3))')
     mediaBox.append(mediaImg, mediaVideo, mediaPlaceholder, mediaExpand)
-    const mediaPath = h('div', 'color:rgba(255,255,255,0.4);margin-bottom:6px;word-break:break-all;font-size:10px')
+    const mediaPath = h('div', 'color:var(--nw-text-faint, rgba(255,255,255,0.4));margin-bottom:6px;word-break:break-all;font-size:10px')
 
     let lightboxEl = null
     const closeLightbox = () => { if (lightboxEl) { lightboxEl.remove(); lightboxEl = null } }
@@ -1464,14 +1506,14 @@ function createNodeWidget(spec) {
     }
 
     // ---- 输出区 ----
-    const outBox = h('div', 'color:rgba(255,255,255,0.45);word-break:break-all')
+    const outBox = h('div', 'color:' + NW.textDim + ';word-break:break-all')
 
     // 布局顺序：状态行 → 图像相关区（过程/结果预览帧、前后对比、本地图片/视频、
     // ▶重放、实时预览开关）→ 参数控件 → 输出。图像预览一律置顶，手机窄画布上
     // 不必往下滚就能看到结果；无预览/无媒体/无重放的节点这些块是 display:none，
     // 不占位也不改变观感。
     el.append(header, prevWrap, cmpWrap, paintWrap, mediaBox, mediaPath, replayRow, peRow, controls, outBox)
-    if (spec.note) el.append(h('div', 'font-size:9px;color:rgba(255,255,255,0.3);margin-top:4px', spec.note))
+    if (spec.note) el.append(h('div', 'font-size:9px;color:var(--nw-text-faint, rgba(255,255,255,0.3));margin-top:4px', spec.note))
 
     let lastPreviewUrl = ''
     function render(p) {

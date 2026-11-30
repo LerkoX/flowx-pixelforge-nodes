@@ -4746,27 +4746,27 @@
     s.textContent = [
       '.z123-mask{position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.78);',
       'display:flex;align-items:center;justify-content:center;padding:16px;overscroll-behavior:contain}',
-      '.z123-panel{width:min(92vw,940px);height:min(90vh,780px);background:#0f1217;',
-      'border:1px solid #263041;border-radius:12px;display:flex;flex-direction:column;',
+      '.z123-panel{width:min(92vw,940px);height:min(90vh,780px);background:var(--nw-surface, #0f1217);',
+      'border:1px solid var(--nw-border, #263041);border-radius:12px;display:flex;flex-direction:column;',
       'overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.6)}',
       '.z123-head{display:flex;align-items:center;gap:12px;padding:10px 14px;',
-      'border-bottom:1px solid #1e2634;flex:0 0 auto;flex-wrap:wrap}',
-      '.z123-title{font-size:13px;font-weight:600;color:#e5e9f0;white-space:nowrap}',
-      '.z123-num{font-size:12px;color:#93a2b8;font-variant-numeric:tabular-nums;white-space:nowrap}',
+      'border-bottom:1px solid var(--nw-border, #1e2634);flex:0 0 auto;flex-wrap:wrap}',
+      '.z123-title{font-size:13px;font-weight:600;color:var(--nw-text-strong, #e5e9f0);white-space:nowrap}',
+      '.z123-num{font-size:12px;color:var(--nw-text-dim, #93a2b8);font-variant-numeric:tabular-nums;white-space:nowrap}',
       '.z123-spacer{flex:1}',
-      '.z123-close{background:#1b2330;border:1px solid #2b3546;color:#c3ccda;border-radius:6px;',
+      '.z123-close{background:var(--nw-btn-bg, #1b2330);border:1px solid var(--nw-input-border, #2b3546);color:var(--nw-text, #c3ccda);border-radius:6px;',
       'width:30px;height:28px;cursor:pointer;font-size:13px;flex:0 0 auto}',
       '.z123-stage{position:relative;flex:1 1 auto;min-height:0}',
       '.z123-foot{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 12px;',
-      'border-top:1px solid #1e2634;flex:0 0 auto}',
+      'border-top:1px solid var(--nw-border, #1e2634);flex:0 0 auto}',
       '.z123-presets{display:contents}',
-      '.z123-preset{background:#1b2330;border:1px solid #2b3546;color:#c3ccda;border-radius:6px;',
+      '.z123-preset{background:var(--nw-btn-bg, #1b2330);border:1px solid var(--nw-input-border, #2b3546);color:var(--nw-text, #c3ccda);border-radius:6px;',
       'padding:4px 9px;font-size:11px;cursor:pointer}',
-      '.z123-hint{margin-left:auto;font-size:11px;color:#6b7788}',
+      '.z123-hint{margin-left:auto;font-size:11px;color:var(--nw-text-faint, #6b7788)}',
       '.z123-sliders{display:flex;flex-wrap:wrap;gap:12px;align-items:center;width:100%;margin-bottom:2px}',
-      '.z123-slider{display:flex;align-items:center;gap:6px;font-size:11px;color:#93a2b8}',
+      '.z123-slider{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--nw-text-dim, #93a2b8)}',
       '.z123-slider input{width:120px;accent-color:#38bdf8}',
-      '.z123-slider span:last-child{font-variant-numeric:tabular-nums;color:#c9d2dd;min-width:34px;text-align:right}',
+      '.z123-slider span:last-child{font-variant-numeric:tabular-nums;color:var(--nw-text, #c9d2dd);min-width:34px;text-align:right}',
       /* 手机竖屏：全屏面板 + 加大触摸目标 */
       '@media (max-width:768px){',
       '.z123-mask{padding:0}',
@@ -5134,7 +5134,7 @@
 
   /* =============== 节点卡片内的组件 =============== */
   function mount(el, props) {
-    el.style.cssText += ';display:flex;flex-direction:column;overflow:hidden;background:#14171c;' +
+    el.style.cssText += ';display:flex;flex-direction:column;overflow:hidden;background:var(--nw-surface, #14171c);' +
       'border-radius:8px;position:relative'
 
     var cur = props || {}
@@ -5144,7 +5144,7 @@
 
     // ---- 顶部状态条 ----
     var status = document.createElement('div')
-    status.style.cssText = 'padding:4px 8px;font-size:11px;color:#9aa4b2;white-space:nowrap;' +
+    status.style.cssText = 'padding:4px 8px;font-size:11px;color:var(--nw-text-dim, #9aa4b2);white-space:nowrap;' +
       'overflow:hidden;text-overflow:ellipsis'
     status.textContent = '点击节点展开调相机'
 
@@ -5154,7 +5154,7 @@
 
     // ---- 角度读数 ----
     var readout = document.createElement('div')
-    readout.style.cssText = 'padding:4px 8px;font-size:11px;color:#c9d2dd;display:flex;' +
+    readout.style.cssText = 'padding:4px 8px;font-size:11px;color:var(--nw-text, #c9d2dd);display:flex;' +
       'flex-wrap:wrap;gap:4px 10px;align-items:center;justify-content:space-between'
     var azLabel = document.createElement('span')
     var elLabel = document.createElement('span')
@@ -5170,7 +5170,7 @@
     resBox.style.cssText = 'display:none;padding:0 8px 6px'
     var resImg = document.createElement('img')
     resImg.style.cssText = 'display:block;margin:0 auto;max-width:100%;max-height:190px;' +
-      'width:auto;height:auto;border-radius:4px;background:#0b1220'
+      'width:auto;height:auto;border-radius:4px;background:var(--nw-canvas-bg, #0b1220)'
     resBox.appendChild(resImg)
 
     el.appendChild(status); el.appendChild(poseBox); el.appendChild(readout); el.appendChild(resBox)

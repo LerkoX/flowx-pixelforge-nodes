@@ -638,7 +638,9 @@ function mountApi(node, spec, props) {
   return { el, api }
 }
 
-// 8.1 视频节点在 stub 环境下挂载/卸载不抛，且降级到原生 controls
+// 8.1 视频节点在 stub 环境下挂载/卸载不抛；节点内一律**轻预览**（无原生控件）
+// 分层（2026-11-27 用户反馈「节点画布 UI 太复杂」）：节点内只有静音首帧，
+// 胶片条/帧号/播放控制全部收进点击后的弹窗（buildVideoLightbox）。
 const vidNodes = Object.keys(defs).filter((d) => /mediaVideoParam|mediaVideoOutput/.test(defs[d]))
 check('至少有一个视频节点（mediaVideoParam/mediaVideoOutput）', vidNodes.length > 0)
 for (const node of vidNodes) {
@@ -660,12 +662,20 @@ for (const node of vidNodes) {
   check(`${node}: 视频节点 stub 环境 mount 不抛异常`, !!mt)
   const vids = findAllByTag(mt.el, 'video')
   check(`${node}: 渲染出视频元素（${vids.length} 个）`, vids.length > 0)
-  // stub 无 requestVideoFrameCallback ⇒ 胶片条不上，原生 controls 必须留着
-  check(`${node}: 抽帧不可用时退回原生 controls（降级路径可走）`,
-    vids.every((v) => v.controls === true))
+  // 只看**可见**的视频位（kind:'file' 的内嵌预览可能是 display:none 的占位元素，
+  // 如 load-video 的 video_path 声明了 noPreview）
+  const shown = vids.filter((v) => String((v.style || {}).display) !== 'none')
+  check(`${node}: 至少有一个可见视频位`, shown.length > 0)
+  // 节点内轻预览：无原生 controls、静音、preload=metadata（能显示首帧），保留 loop
+  check(`${node}: 节点内视频无原生 controls（轻预览）`,
+    shown.every((v) => v.controls !== true))
+  check(`${node}: 节点内视频静音 + preload=metadata`,
+    shown.every((v) => v.muted === true && v.preload === 'metadata'))
+  check(`${node}: 节点内视频保留 loop`, shown.every((v) => v.loop === true))
+  check(`${node}: 节点内不再渲染胶片条（无 canvas 缩略格）`, findAllByTag(mt.el, 'canvas').length === 0)
   let umErr = ''
   try { mt.api.unmount() } catch (e) { umErr = String(e) }
-  check(`${node}: unmount 不抛异常（胶片条/轮询清理）`, umErr === '')
+  check(`${node}: unmount 不抛异常（弹窗/轮询清理）`, umErr === '')
 }
 
 // 8.1b load-video：本地视频单播放器 + 执行后去重 + 绑定参数解析
@@ -678,8 +688,10 @@ if (defs['load-video']) {
   const preSrc = findAllByTag(pre.el, 'video').filter((v) => String(v.src || '').length > 0)
   check('load-video: 未执行时本地视频在媒体区播放（单播放器）',
     preSrc.length === 1 && String(preSrc[0].src).includes('clip.mp4'))
-  check('load-video: 媒体区视频挂了数据集路径（抽帧后才有胶片条）',
+  check('load-video: 媒体区视频挂了数据集路径（媒体区定位用）',
     String(preSrc[0].dataset.path) === '~/flowx-input/clip.mp4')
+  check('load-video: 未执行时媒体区视频也是轻预览（无原生控件）',
+    preSrc[0].controls !== true && preSrc[0].preload === 'metadata')
   // 执行完成后预览区已播服务端对象（同一份字节）⇒ 媒体区不再叠一个播放器
   const post = mountApi('load-video', lvSpec, {
     status: 'success',
@@ -702,6 +714,122 @@ if (defs['load-video']) {
     boundSrc.length === 1 && String(boundSrc[0].src).includes('from-param.mp4'))
   check('load-video: 绑流水线参数时不误报「由绑定提供」占位',
     !findAllByTag(bound.el, 'div').some((d) => /视频路径由绑定提供/.test(d._text)))
+}
+
+// 8.1c 弹窗=全功能播放器：节点内轻预览的另一半
+//   · 点击媒体区视频 / ⛶ / 预览视频 ⇒ buildVideoLightbox（胶片条 + 帧号 + ▶/⏸/静音）
+//   · stub 环境（无 requestVideoFrameCallback）scrubber 降级：弹窗不炸、交回原生 controls
+//   · ✕ / Esc / 点遮罩三条关闭途径都要通（挂 scrubber 后不能漏关）
+if (defs['load-video']) {
+  const lvSpec = bundleSpec('load-video').WIDGET_SPEC
+  const mt = mountApi('load-video', lvSpec, {
+    status: 'idle', params: { video_path: '~/flowx-input/clip.mp4' },
+  })
+  const mediaV = findAllByTag(mt.el, 'video').find((v) => String(v.src || '').length > 0)
+  document.body.children.length = 0
+  fire(mediaV, 'click')
+  const lb = overlays()[0]
+  check('全功能弹窗: 点击媒体区视频能打开', !!lb)
+  if (lb) {
+    check('全功能弹窗: 保留 ✕ 与 ⛶ 全屏入口', !!findByText(lb, '✕') && !!findByText(lb, '⛶'))
+    const lbVid = findAllByTag(lb, 'video')[0]
+    check('全功能弹窗: stub 下 scrubber 降级为原生 controls（不炸）',
+      !!lbVid && lbVid.controls === true)
+    let cErr = ''
+    try { fire(findByText(lb, '✕'), 'click') } catch (e) { cErr = String(e) }
+    check('全功能弹窗: ✕ 关闭不抛异常且遮罩已移除', cErr === '' && overlays().length === 0)
+    // ⛶ 弹窗按钮（与 ✕ 同排）不抛
+    document.body.children.length = 0
+    fire(mediaV, 'click')
+    let fsErr = ''
+    try { fire(findByText(overlays()[0], '⛶'), 'click') } catch (e) { fsErr = String(e) }
+    check('全功能弹窗: ⛶ 全屏按钮不抛异常', fsErr === '')
+    esc()
+    check('全功能弹窗: Esc 关闭', overlays().length === 0)
+  }
+
+  // 预览区（prevVideo）完成态：轻预览 + 点击进弹窗；执行中保持现状（原生 controls）
+  const pv = mountApi('load-video', lvSpec, {
+    status: 'success', params: {}, preview: { url: '/videos/OBJ9', progress: 1 },
+  })
+  const prevV = findAllByTag(pv.el, 'video').find((v) => String(v.src || '').includes('/videos/OBJ9'))
+  check('预览区: 完成态轻预览（无 controls / muted / preload=metadata / loop）',
+    !!prevV && prevV.controls !== true && prevV.muted === true
+    && prevV.preload === 'metadata' && prevV.loop === true)
+  check('预览区: 完成态不再渲染胶片条（胶片条只在弹窗）',
+    findAllByTag(pv.el, 'canvas').length === 0)
+  document.body.children.length = 0
+  fire(prevV, 'click')
+  check('预览区: 点击预览视频打开全功能弹窗', overlays().length === 1)
+  esc()
+  check('预览区: Esc 关闭弹窗', overlays().length === 0)
+
+  const run = mountApi('load-video', lvSpec, {
+    status: 'running', params: {}, preview: { url: '/videos/OBJ9', progress: 0.4 },
+  })
+  const runV = findAllByTag(run.el, 'video').find((v) => String(v.src || '').includes('/videos/OBJ9'))
+  check('预览区: 执行中保留原生 controls（过程帧行为保持现状）',
+    !!runV && runV.controls === true)
+  document.body.children.length = 0
+  fire(runV, 'click')
+  check('预览区: 执行中点击不弹窗（交给原生控件）', overlays().length === 0)
+}
+
+// 8.1d 弹窗内确实挂了胶片条（可抽帧环境的完整路径）
+if (defs['load-video']) {
+  const lvSpec = bundleSpec('load-video').WIDGET_SPEC
+  const mt = mountApi('load-video', lvSpec, {
+    status: 'idle', params: { video_path: '~/flowx-input/clip.mp4' },
+  })
+  const mediaV = findAllByTag(mt.el, 'video').find((v) => String(v.src || '').length > 0)
+  // 与 8.2 同款假 video（src 赋值后派发 loadedmetadata，currentTime 赋值后派发 seeked）
+  const RealCreate2 = global.document.createElement
+  const patchVideo = (v) => {
+    v.duration = 2.0
+    v.videoWidth = 320
+    v.videoHeight = 240
+    v.readyState = 4
+    v.muted = false
+    v.paused = true
+    let src = ''
+    let t = 0
+    Object.defineProperty(v, 'src', {
+      configurable: true,
+      get: () => src,
+      set: (val) => { src = String(val); setTimeout(() => fire(v, 'loadedmetadata'), 0) },
+    })
+    Object.defineProperty(v, 'currentTime', {
+      configurable: true,
+      get: () => t,
+      set: (val) => { t = Number(val) || 0; setTimeout(() => fire(v, 'seeked'), 0) },
+    })
+    Object.defineProperty(v, 'requestVideoFrameCallback', { configurable: true, writable: true, value: () => 1 })
+    Object.defineProperty(v, 'cancelVideoFrameCallback', { configurable: true, writable: true, value: () => {} })
+    return v
+  }
+  global.document.createElement = (tag) => {
+    const e2 = RealCreate2(tag)
+    if (tag === 'canvas') e2.getContext = () => ({ drawImage() {}, clearRect() {} })
+    else if (tag === 'video') return patchVideo(e2)
+    return e2
+  }
+  try {
+    document.body.children.length = 0
+    fire(mediaV, 'click')
+    const lb = overlays()[0]
+    await sleep(150)
+    check('全功能弹窗: 可抽帧时挂上 16 格胶片条', !!lb && findAllByTag(lb, 'canvas').length === 16)
+    check('全功能弹窗: 帧号「第 N 帧 / 总帧数 · t 秒」可见',
+      !!lb && findAllByTag(lb, 'span').some((sp) => /^第 \d+ 帧 \/ \d+ 帧 · /.test(sp._text)))
+    check('全功能弹窗: 有 ▶/⏸ 与静音控制行',
+      !!lb && !!findByText(lb, '▶') && !!findByText(lb, '🔊'))
+    check('全功能弹窗: 胶片条在时不再叠原生 controls',
+      !!lb && findAllByTag(lb, 'video').every((v) => v.controls !== true))
+    esc()
+    check('全功能弹窗: 挂胶片条后 Esc 关闭并清理', overlays().length === 0)
+  } finally {
+    global.document.createElement = RealCreate2
+  }
 }
 
 // 8.2 createVideoScrubber 直接测：降级入口 + 完整路径（假 video 真派发事件）
@@ -797,7 +925,8 @@ if (typeof mkScrub === 'function') {
   }
 }
 
-// 8.3 视频对比区：声明 videoCompare 后渲染出分割线与控制行
+// 8.3 视频对比区：**节点内=轻预览**（只有分割线 + A/B 角标），
+// 胶片条/控制行/帧号一律收进点击后的对比弹窗（旧断言反转）。
 const vSpec = { icon: '🎬', title: '视频对比', fields: [], videoCompare: ['video_a', 'video_b'] }
 const vBase = {
   status: 'success',
@@ -815,11 +944,14 @@ const divs = findAllByTag(cmp.el, 'div').filter((d) => String(d.style.cursor) ==
 check('videoCompare: 渲染出分割线', divs.length === 1)
 check('videoCompare: 分割线带 ⇄ 手柄', !!divs[0] && !!findByText(divs[0], '⇄'))
 check('videoCompare: 有 A/B 角标', !!findByText(cmp.el, 'A') && !!findByText(cmp.el, 'B'))
-check('videoCompare: 控制行有「▶ 播放」', !!findByText(cmp.el, '▶ 播放'))
-check('videoCompare: 控制行有单帧步进 ◀▶',
-  !!findByText(cmp.el, '◀ 帧') && !!findByText(cmp.el, '帧 ▶'))
-check('videoCompare: 帧号「f N / M」',
-  findAllByTag(cmp.el, 'span').some((s) => /^f \d+ \/ /.test(s._text)))
+// 旧断言反转：节点内不得再渲染控制行 / 帧号 / 胶片条（全部搬进弹窗）
+check('videoCompare: 节点内不再有控制行「▶ 播放」', !findByText(cmp.el, '▶ 播放'))
+check('videoCompare: 节点内不再有单帧步进按钮',
+  !findByText(cmp.el, '◀ 帧') && !findByText(cmp.el, '帧 ▶'))
+check('videoCompare: 节点内不再有帧号',
+  !findAllByTag(cmp.el, 'span').some((s) => /^f .*\/ /.test(s._text)))
+check('videoCompare: 节点内不再有胶片条缩略格（无 canvas）',
+  findAllByTag(cmp.el, 'canvas').length === 0)
 {
   const vs = findAllByTag(cmp.el, 'video')
   const vsSrc = vs.filter((v) => String(v.src || '').length > 0)
@@ -830,18 +962,49 @@ check('videoCompare: 帧号「f N / M」',
   check('videoCompare: 对比区不叠原生 controls（用自带控制行）',
     vsSrc.every((v) => v.controls !== true))
 }
-// 交互：拖动分割线改 clip-path、点击控制行不抛
+// 交互①：拖动分割线改 clip-path（节点内核心对比形态）
 {
   const d0 = divs[0]
   fire(d0, 'mousedown', stubEvent())
   check('videoCompare: 分割线可按下拖动（不抛异常）', true)
-  let err = ''
-  try {
-    fire(findByText(cmp.el, '▶ 播放'), 'click')
-    fire(findByText(cmp.el, '◀ 帧'), 'click')
-    fire(findByText(cmp.el, '帧 ▶'), 'click')
-  } catch (e) { err = String(e) }
-  check('videoCompare: 播放/单帧步进点击不抛异常', err === '')
+}
+// 交互②：点击对比区 → 全功能对比弹窗（两侧视频 + 分割线 + 胶片条 + 单帧步进 + 帧号）
+{
+  const zoomBox = findAllByTag(cmp.el, 'div').find((d) => String(d.style.cursor) === 'zoom-in')
+  check('videoCompare: 对比区是点击放大的入口（cursor:zoom-in）', !!zoomBox)
+  document.body.children.length = 0
+  let openErr = ''
+  try { fire(zoomBox, 'click') } catch (e) { openErr = String(e) }
+  check('videoCompare: 点击对比区打开对比弹窗（不抛异常）', openErr === '')
+  const lb = overlays()[0]
+  check('videoCompare 弹窗: 打开成功', !!lb)
+  if (lb) {
+    check('videoCompare 弹窗: 复用弹窗外壳（✕ / ⛶ 全屏）', !!findByText(lb, '✕') && !!findByText(lb, '⛶'))
+    const lbVids = findAllByTag(lb, 'video')
+    const lbSrc = lbVids.filter((v) => String(v.src || '').length > 0)
+    check('videoCompare 弹窗: 两侧视频都在', lbSrc.length === 2)
+    check('videoCompare 弹窗: 有分割线 + ⇄ 手柄',
+      findAllByTag(lb, 'div').some((d) => String(d.style.cursor) === 'ew-resize' && !!findByText(d, '⇄')))
+    check('videoCompare 弹窗: 有 A/B 角标', !!findByText(lb, 'A') && !!findByText(lb, 'B'))
+    check('videoCompare 弹窗: 控制行有「▶ 播放」', !!findByText(lb, '▶ 播放'))
+    check('videoCompare 弹窗: 控制行有单帧步进 ◀▶',
+      !!findByText(lb, '◀ 帧') && !!findByText(lb, '帧 ▶'))
+    check('videoCompare 弹窗: 有帧号占位「f N / M」',
+      findAllByTag(lb, 'span').some((s) => /^f (\d+|\?) \/ (\d+|\?)$/.test(s._text)))
+    check('videoCompare 弹窗: stub 环境 scrubber 降级不炸（无缩略格且不叠 A 侧原生控件）',
+      findAllByTag(lb, 'canvas').length === 0 && lbVids.every((v) => v.controls !== true))
+    let actErr = ''
+    try {
+      fire(findByText(lb, '▶ 播放'), 'click')
+      fire(findByText(lb, '◀ 帧'), 'click')
+      fire(findByText(lb, '帧 ▶'), 'click')
+      const lbDiv = findAllByTag(lb, 'div').find((d) => String(d.style.cursor) === 'ew-resize')
+      fire(lbDiv, 'mousedown', stubEvent())
+    } catch (e) { actErr = String(e) }
+    check('videoCompare 弹窗: 播放/单帧步进/拖分割线不抛异常', actErr === '')
+    esc()
+    check('videoCompare 弹窗: Esc 关闭（遮罩与监听已清理）', overlays().length === 0)
+  }
   let umErr2 = ''
   try { cmp.api.unmount() } catch (e) { umErr2 = String(e) }
   check('videoCompare: unmount 不抛异常（同步轮询已清）', umErr2 === '')

@@ -386,25 +386,24 @@ function buildImageLightbox(src, caption, onClose) {
   return overlay
 }
 
-// 视频放大播放 lightbox：大尺寸 <video> + 显式全屏按钮（requestFullscreen，
-// iOS Safari 回退 webkitEnterFullscreen；原生控制条也自带全屏入口）。
-// startTime 同步自内嵌播放器；onClose 回调负责进度回同步。返回 { overlay, video }。
-function buildVideoLightbox(src, caption, startTime, onClose) {
+// ---- 弹窗外壳（全功能播放弹窗的共用骨架）----
+// 两个消费者：单视频大窗 buildVideoLightbox、A/B 对比大窗
+// buildCompareVideoLightbox——两者共享同一份外壳与关闭途径，不复制粘贴两份弹窗。
+// 外壳只负责：遮罩 / 内容舞台 / ✕ / ⛶（requestFullscreen，iOS 回退
+// webkitEnterFullscreen）/ 说明行 / 点遮罩关闭。内容与控件由调用方填进 stage。
+// 关闭时宿主（closeLightbox）会调 overlay.__cleanup：弹窗内的胶片条/轮询在该钩子
+// 里自行销毁，宿主不需要知道细节。
+function buildLightboxShell(opts) {
+  const o = opts || {}
   const overlay = h('div', [
     'position:fixed', 'inset:0', 'z-index:9999',
     'background:rgba(0,0,0,0.88)', 'backdrop-filter:blur(4px)',
     'display:flex', 'align-items:center', 'justify-content:center',
+    'box-sizing:border-box', 'padding:10px',
   ].join(';'))
-  const big = h('video', [
-    'max-width:94vw', 'max-height:86vh', 'background:#000',
-    'border-radius:8px', 'box-shadow:0 8px 40px rgba(0,0,0,0.6)',
-  ].join(';'))
-  big.controls = true
-  big.loop = true
-  big.playsInline = true
-  big.src = src
-  big.addEventListener('click', (e) => e.stopPropagation())
-
+  // 内容舞台：竖向排（视频 / 胶片条 / 控制行），点击不关窗（内容各自 stopPropagation 兜底）
+  const stage = h('div', 'display:flex;flex-direction:column;align-items:stretch;gap:6px;width:min(94vw,1280px);min-width:0')
+  stage.addEventListener('click', (e) => { try { e.stopPropagation() } catch (_) {} })
   const LB_BTN_CSS = [
     'position:absolute', 'width:34px', 'height:34px',
     'border-radius:50%', 'border:1px solid var(--nw-input-border, rgba(255,255,255,0.25))',
@@ -413,31 +412,266 @@ function buildVideoLightbox(src, caption, startTime, onClose) {
   ].join(';')
   const closeBtn = h('button', LB_BTN_CSS + ';top:14px;right:16px', '✕')
   closeBtn.title = '关闭（Esc）'
-  closeBtn.addEventListener('click', (e) => { e.stopPropagation(); onClose && onClose() })
+  closeBtn.addEventListener('click', (e) => { e.stopPropagation(); if (o.onClose) o.onClose() })
   const fsBtn = h('button', LB_BTN_CSS + ';top:14px;right:58px', '⛶')
   fsBtn.title = '全屏播放'
   fsBtn.addEventListener('click', (e) => {
     e.stopPropagation()
-    if (big.requestFullscreen) big.requestFullscreen().catch(() => {})
-    else if (big.webkitEnterFullscreen) big.webkitEnterFullscreen() // iOS Safari
+    let target = stage
+    try { const t = o.fsTarget && o.fsTarget(); if (t) target = t } catch (_) {}
+    if (target.requestFullscreen) target.requestFullscreen().catch(() => {})
+    else if (target.webkitEnterFullscreen) target.webkitEnterFullscreen() // iOS Safari
     else if (overlay.requestFullscreen) overlay.requestFullscreen().catch(() => {})
   })
-  overlay.append(big, closeBtn, fsBtn)
-  if (caption) {
+  overlay.append(closeBtn, fsBtn, stage)
+  if (o.caption) {
     overlay.append(h('div', [
-      'position:absolute', 'left:0', 'right:0', 'bottom:10px', 'text-align:center',
+      'position:absolute', 'left:0', 'right:0', 'bottom:8px', 'text-align:center',
       'font-size:10px', 'color:' + NW.textDim, 'pointer-events:none',
       'padding:0 16px', 'word-break:break-all',
-    ].join(';'), caption))
+    ].join(';'), o.caption))
   }
-  overlay.addEventListener('click', () => onClose && onClose())
+  overlay.addEventListener('click', () => { if (o.onClose) o.onClose() })
   document.body.appendChild(overlay)
-  try { big.currentTime = startTime || 0 } catch (_) {}
-  big.play().catch(() => {})
-  // 取舍（2026-11-27）：放大窗**不做**胶片条 scrubber——放大是以看片为主，原生
-  // controls 自带进度条/全屏/音量，交互一致且少一层 DOM；胶片条只做在节点内嵌
-  // 播放器上（prevVideo 完成态 / mediaVideo / 视频对比区 A 侧）。
-  return { overlay, video: big }
+  return { overlay, stage, closeBtn, fsBtn }
+}
+
+// 视频**全功能播放弹窗**（节点内轻预览 → 点击放大）：弹窗内视频挂
+// createVideoScrubber（16 格胶片条 + 拖动 seek + 帧号 + ▶/⏸/静音控制行），并保留
+// ✕ / ⛶ 全屏 / Esc / 点遮罩关闭。
+// **降级防御原样保留**：requestVideoFrameCallback / canvas 2d / 抽帧任一不可用，
+// attachScrubber 会把原生 controls 交回该 <video>（弹窗照常可看，只是没有胶片条）。
+// startTime 同步自内嵌播放器；onClose 回调负责进度回同步。返回 { overlay, video, scrubber }。
+function buildVideoLightbox(src, caption, startTime, onClose) {
+  const shell = buildLightboxShell({ caption, onClose, fsTarget: () => big })
+  const big = h('video', [
+    'width:100%', 'max-height:70vh', 'object-fit:contain', 'background:#000',
+    'border-radius:8px', 'box-shadow:0 8px 40px rgba(0,0,0,0.6)', 'display:block',
+  ].join(';'))
+  big.controls = false // 交给胶片条；降级时 attachScrubber 会置回 true
+  big.loop = true
+  big.playsInline = true
+  big.preload = 'auto'
+  big.src = src
+  const scrubHost = h('div', 'width:100%')
+  shell.stage.append(big, scrubHost)
+  let sc = null
+  try { sc = attachScrubber(big, scrubHost) } catch (_) {
+    sc = null
+    try { big.controls = true } catch (__) {}
+  }
+  shell.overlay.__cleanup = () => {
+    try { big.pause() } catch (_) {}
+    if (sc) { try { sc.destroy() } catch (_) {} }
+    sc = null
+  }
+  // 首帧定位：metadata 未到时赋值会被浏览器丢弃 ⇒ metadata 后补一次
+  try { big.currentTime = Number(startTime) || 0 } catch (_) {}
+  const onMeta = () => {
+    const t = Number(startTime) || 0
+    if (t > 0 && Math.abs((Number(big.currentTime) || 0) - t) > 0.3) {
+      try { big.currentTime = t } catch (_) {}
+    }
+    try { big.removeEventListener('loadedmetadata', onMeta) } catch (_) {}
+  }
+  try { big.addEventListener('loadedmetadata', onMeta) } catch (_) {}
+  try { const pr = big.play(); if (pr && pr.catch) pr.catch(() => {}) } catch (_) {}
+  return { overlay: shell.overlay, video: big, scrubber: sc }
+}
+
+// A/B **对比全功能弹窗**：两侧视频叠加 + 分割线 + A/B 角标 + 主侧（A）胶片条驱动
+// 从侧 + 同步播放/暂停 + 单帧步进 + 帧号。
+// 同步语义与节点内对比区完全一致（docs/plans/video-widget-contract.md §6）：A 是主
+// 时钟，seek 联动 B，播放中偏差 > 0.05s 校正 B。
+// opts: { srcA, srcB, caption, onClose, fps }
+function buildCompareVideoLightbox(opts) {
+  const o = opts || {}
+  const shell = buildLightboxShell({ caption: o.caption, onClose: o.onClose, fsTarget: () => boxV })
+  const boxV = h('div', 'position:relative;width:100%;overflow:hidden;border-radius:8px;background:' + NW.mediaBg + ';line-height:0')
+  // B 侧在底层（流内元素，决定盒子高度）；A 侧绝对定位铺满 + clip-path 裁左半。
+  // 两侧同一 object-fit/env，保证分割线两侧几何一致（否则切开处会错位）。
+  const vidB = h('video', 'display:block;width:100%;max-height:64vh;object-fit:contain;background:#000;pointer-events:none')
+  vidB.muted = true
+  vidB.loop = true
+  vidB.playsInline = true
+  vidB.preload = 'auto'
+  vidB.controls = false
+  const vidA = h('video', 'position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block;background:#000;pointer-events:none')
+  vidA.muted = false
+  vidA.loop = true
+  vidA.playsInline = true
+  vidA.preload = 'auto'
+  vidA.controls = false
+  if (o.srcA) vidA.src = o.srcA
+  if (o.srcB) vidB.src = o.srcB
+  const divider = h('div', 'position:absolute;top:0;bottom:0;width:2px;background:#22d3ee;cursor:ew-resize;box-shadow:0 0 6px rgba(34,211,238,0.8);z-index:2')
+  const knob = h('div', 'position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:22px;height:22px;border-radius:50%;background:#22d3ee;color:#0b1220;font-size:12px;display:flex;align-items:center;justify-content:center;pointer-events:none', '⇄')
+  divider.append(knob)
+  const tagA = h('span', 'position:absolute;left:6px;top:6px;font-size:11px;background:var(--nw-media-bg, rgba(0,0,0,0.6));border-radius:4px;padding:1px 7px;color:' + NW.text + ';pointer-events:none;z-index:2', 'A')
+  const tagB = h('span', 'position:absolute;right:6px;top:6px;font-size:11px;background:var(--nw-media-bg, rgba(0,0,0,0.6));border-radius:4px;padding:1px 7px;color:' + NW.text + ';pointer-events:none;z-index:2', 'B')
+  boxV.append(vidB, vidA, divider, tagA, tagB)
+  const scrubHost = h('div', 'width:100%')
+  // 控制行：▶/⏸ 双联动、◀▶ 单帧步进、f N / M 帧号
+  const ctl = h('div', 'display:flex;align-items:center;gap:6px;width:100%')
+  const cPlay = h('button', BTN_CSS, '▶ 播放')
+  cPlay.title = '两侧同步播放 / 暂停'
+  const cPrev = h('button', BTN_CSS, '◀ 帧')
+  cPrev.title = '上一帧'
+  const cNext = h('button', BTN_CSS, '帧 ▶')
+  cNext.title = '下一帧'
+  const cFrame = h('span', 'font-size:9px;color:var(--nw-text-faint, rgba(255,255,255,0.32));flex:1;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis', 'f ? / ?')
+  ctl.append(cPlay, cPrev, cNext, cFrame)
+  shell.stage.append(boxV, scrubHost, ctl)
+
+  let dual = !!(o.srcA && o.srcB)
+  const applyRatio = () => {
+    if (!dual) { try { vidA.style.clipPath = 'none' } catch (_) {}; divider.style.display = 'none'; return }
+    vidA.style.clipPath = `inset(0 ${(100 - vRatio * 100).toFixed(2)}% 0 0)`
+    divider.style.left = `calc(${(vRatio * 100).toFixed(2)}% - 1px)`
+  }
+  let vRatio = 0.5
+  divider.style.display = dual ? 'block' : 'none'
+  tagA.style.display = o.srcA ? 'inline' : 'none'
+  tagB.style.display = o.srcB ? 'inline' : 'none'
+  applyRatio()
+  let vDragging = false
+  const vMove = (e) => {
+    let rect = null
+    try { rect = boxV.getBoundingClientRect() } catch (_) { rect = null }
+    if (!rect || !rect.width) return
+    const cx = (e.touches && e.touches[0]) ? e.touches[0].clientX : e.clientX
+    vRatio = Math.min(0.98, Math.max(0.02, (Number(cx) - rect.left) / rect.width))
+    applyRatio()
+  }
+  divider.addEventListener('mousedown', (e) => { vDragging = true; e.preventDefault(); e.stopPropagation() })
+  divider.addEventListener('touchstart', (e) => { vDragging = true; e.preventDefault(); e.stopPropagation() }, { passive: false })
+  boxV.addEventListener('click', vMove)
+  const onMouseMove = (e) => { if (vDragging) vMove(e) }
+  const onMouseUp = () => { vDragging = false }
+  window.addEventListener('mousemove', onMouseMove)
+  window.addEventListener('mouseup', onMouseUp)
+  window.addEventListener('touchmove', onMouseMove, { passive: false })
+  window.addEventListener('touchend', onMouseUp)
+
+  let sc = null
+  let tickTimer = null
+  const fpsNow = () => {
+    const fromScrub = sc && typeof sc.getFps === 'function' ? Number(sc.getFps()) : 0
+    if (fromScrub > 0) return fromScrub
+    const hint = Number(o.fps)
+    if (isFinite(hint) && hint > 0 && hint < 241) return hint
+    return 24
+  }
+  const updateFrame = () => {
+    try {
+      const f = Math.max(1, fpsNow())
+      const dur = Number(vidA.duration)
+      const total = isFinite(dur) && dur > 0 ? Math.max(1, Math.round(dur * f)) : 0
+      const t = Number(vidA.currentTime) || 0
+      cFrame.textContent = total > 0
+        ? `f ${Math.min(total, Math.floor(t * f) + 1)} / ${total}`
+        : `f ${Math.floor(t * f) + 1} / ?`
+    } catch (_) { cFrame.textContent = 'f ? / ?' }
+  }
+  const syncB = (hard) => {
+    try {
+      const dur = Number(vidB.duration)
+      const t = Number(vidA.currentTime) || 0
+      if (!hard && Math.abs((Number(vidB.currentTime) || 0) - t) <= 0.05) return
+      vidB.currentTime = (isFinite(dur) && dur > 0) ? Math.min(t, Math.max(0, dur - 0.001)) : t
+    } catch (_) {}
+  }
+  const startTick = () => {
+    if (tickTimer) return
+    try { tickTimer = setInterval(() => { syncB(false); updateFrame() }, 200) } catch (_) { tickTimer = null }
+  }
+  const stopTick = () => {
+    if (!tickTimer) return
+    try { clearInterval(tickTimer) } catch (_) {}
+    tickTimer = null
+  }
+  const setPlayLabel = () => { try { cPlay.textContent = vidA.paused ? '▶ 播放' : '⏸ 暂停' } catch (_) {} }
+  cPlay.addEventListener('click', (e) => {
+    try { e.stopPropagation() } catch (_) {}
+    try {
+      if (vidA.paused) {
+        syncB(true)
+        const pa = vidA.play(); if (pa && pa.catch) pa.catch(() => {})
+        const pb = vidB.play(); if (pb && pb.catch) pb.catch(() => {})
+      } else {
+        vidA.pause()
+        vidB.pause()
+      }
+    } catch (_) {}
+    setPlayLabel()
+  })
+  const step = (dir) => {
+    try {
+      const f = Math.max(1, fpsNow())
+      const dur = Number(vidA.duration)
+      try { vidA.pause() } catch (_) {}
+      try { vidB.pause() } catch (_) {}
+      let t = Math.max(0, (Number(vidA.currentTime) || 0) + dir / f)
+      if (isFinite(dur) && dur > 0) t = Math.min(t, Math.max(0, dur - 1 / f))
+      vidA.currentTime = t
+      syncB(true)
+      updateFrame()
+    } catch (_) {}
+    setPlayLabel()
+  }
+  cPrev.addEventListener('click', (e) => { try { e.stopPropagation() } catch (_) {}; step(-1) })
+  cNext.addEventListener('click', (e) => { try { e.stopPropagation() } catch (_) {}; step(1) })
+  const onPlay = () => {
+    startTick(); setPlayLabel()
+    try { const pb = vidB.play(); if (pb && pb.catch) pb.catch(() => {}) } catch (_) {}
+  }
+  const onPause = () => {
+    stopTick(); setPlayLabel()
+    try { vidB.pause() } catch (_) {}
+  }
+  const onSeeked = () => { syncB(true); updateFrame() }
+  const onTimeUpdate = () => { syncB(false); updateFrame() }
+  const onLoadedMeta = () => { updateFrame() }
+  const onBMeta = () => { syncB(true) }
+  vidA.addEventListener('play', onPlay)
+  vidA.addEventListener('pause', onPause)
+  vidA.addEventListener('seeked', onSeeked)
+  vidA.addEventListener('timeupdate', onTimeUpdate)
+  vidA.addEventListener('loadedmetadata', onLoadedMeta)
+  vidB.addEventListener('loadedmetadata', onBMeta)
+
+  try {
+    sc = attachScrubber(vidA, scrubHost, {
+      showControls: false,
+      fps: Number(o.fps) > 0 ? Number(o.fps) : 0,
+      onSeek: () => { syncB(true); updateFrame() },
+      // 抽帧降级时别把原生 controls 叠到 A 侧（A 是叠加层，控制行走下方控制行）
+      onDegrade: () => { try { vidA.controls = false } catch (_) {} },
+    })
+  } catch (_) { sc = null }
+  try { vidA.controls = false } catch (_) {}
+
+  shell.overlay.__cleanup = () => {
+    stopTick()
+    window.removeEventListener('mousemove', onMouseMove)
+    window.removeEventListener('mouseup', onMouseUp)
+    window.removeEventListener('touchmove', onMouseMove)
+    window.removeEventListener('touchend', onMouseUp)
+    try { vidA.removeEventListener('play', onPlay) } catch (_) {}
+    try { vidA.removeEventListener('pause', onPause) } catch (_) {}
+    try { vidA.removeEventListener('seeked', onSeeked) } catch (_) {}
+    try { vidA.removeEventListener('timeupdate', onTimeUpdate) } catch (_) {}
+    try { vidA.removeEventListener('loadedmetadata', onLoadedMeta) } catch (_) {}
+    try { vidB.removeEventListener('loadedmetadata', onBMeta) } catch (_) {}
+    try { vidA.pause() } catch (_) {}
+    try { vidB.pause() } catch (_) {}
+    if (sc) { try { sc.destroy() } catch (_) {} }
+    sc = null
+  }
+  updateFrame()
+  try { const pa = vidA.play(); if (pa && pa.catch) pa.catch(() => {}) } catch (_) {}
+  try { const pb = vidB.play(); if (pb && pb.catch) pb.catch(() => {}) } catch (_) {}
+  return { overlay: shell.overlay, video: vidA, videoB: vidB, scrubber: sc }
 }
 
 // ---- 视频 URL 判定（/videos/ 直连 或 视频容器扩展名）----
@@ -2135,23 +2369,30 @@ function createNodeWidget(spec) {
     prevImg.alt = '预览'
     // 视频预览（2026-11-08）：preview url 路径含 /videos/ 时用 <video> 渲染
     // （H3/video-gen 类节点 emit_result_preview(kind='videos') 的结果帧）。
-    const prevVideo = h('video', 'width:100%;border-radius:8px;display:none;background:#000')
-    prevVideo.controls = true
+    // **轻预览（2026-11-27 用户反馈“节点画布 UI 太复杂”）**：节点内只留静音首帧，
+    // 原生控件/胶片条/帧号/播放控制全部收进点击后的全功能弹窗
+    // （buildVideoLightbox：胶片条 + 拖动 seek + 帧号 + ▶/⏸/静音控制行）。
+    // 执行中（running）仍保留原生 controls——那时的视频还在写盘，行为保持原状。
+    const prevVideo = h('video', 'width:100%;border-radius:8px;display:none;background:#000;cursor:zoom-in')
+    prevVideo.controls = false
     prevVideo.loop = true
-    prevVideo.muted = false
-    prevVideo.preload = 'auto'
-    // 胶片条拖动控件宿主（createVideoScrubber）：只在**完成态**插入（见 render）。
-    // 执行过程中的视频还在写盘，此时抽帧只会得到半截/黑帧 ⇒ 保留原生 controls。
-    const prevScrubHost = h('div', '')
-    let prevScrub = null
-    let prevScrubFor = ''
-    const dropPrevScrub = () => {
-      if (prevScrub) { try { prevScrub.destroy() } catch (_) {} }
-      prevScrub = null
-      prevScrubFor = ''
-      try { prevScrubHost.textContent = '' } catch (_) {}
-      try { prevVideo.controls = true } catch (_) {}
+    prevVideo.muted = true
+    prevVideo.playsInline = true
+    prevVideo.preload = 'metadata'
+    // 点击预览视频 ⇒ 全功能弹窗（仅在完成态：执行中 controls 在场，交给浏览器）
+    const openPrevLightbox = () => {
+      if (!prevVideo.src) return
+      const t = Number(prevVideo.currentTime) || 0
+      const lb = buildVideoLightbox(prevVideo.src, prevInfo.textContent || '', t, () => {
+        try { prevVideo.currentTime = lb.video.currentTime } catch (_) {}
+        closeLightbox()
+      })
+      setLightbox(lb.overlay)
     }
+    prevVideo.addEventListener('click', () => {
+      if (prevVideo.controls) return // 执行中原生控件自用
+      openPrevLightbox()
+    })
     let overlay = null
     prevImg.addEventListener('click', () => {
       if (!prevImg.src || overlay) return
@@ -2207,6 +2448,11 @@ function createNodeWidget(spec) {
 
     const prevRow = h('div', 'display:flex;align-items:center;gap:6px;margin-top:4px')
     const prevInfo = h('span', 'font-size:9px;color:var(--nw-text-faint, rgba(255,255,255,0.4));flex:1;word-break:break-all')
+    // 预览视频的“全功能播放”入口（与点击视频同源）：胶片条/帧号/同步控制都在弹窗里
+    const prevExpand = h('button', BTN_CSS, '⛶ 放大')
+    prevExpand.title = '打开全功能播放窗（胶片条 / 帧号 / 播放控制）'
+    prevExpand.style.display = 'none'
+    prevExpand.addEventListener('click', () => openPrevLightbox())
     const stopBtn = h('button', BTN_CSS + ';color:#fb7185;border-color:rgba(251,113,133,0.4)', '■ 中断')
     stopBtn.title = '中断该节点在第三方服务上的运行中任务（经节点级通用代理 POST /interrupt）'
     stopBtn.addEventListener('click', async () => {
@@ -2227,8 +2473,8 @@ function createNodeWidget(spec) {
         stopBtn.disabled = false
       }
     })
-    prevRow.append(prevInfo, stopBtn)
-    prevWrap.append(prevImg, prevVideo, prevScrubHost, progOuter, prevRow)
+    prevRow.append(prevInfo, prevExpand, stopBtn)
+    prevWrap.append(prevImg, prevVideo, progOuter, prevRow)
 
     // ---- 前后对比区（compareInput）：输入图 vs 结果帧，拖拽分割线 ----
     const cmpWrap = h('div', 'display:none;margin-bottom:6px')
@@ -2331,7 +2577,7 @@ function createNodeWidget(spec) {
       })
     }
 
-    // ---- 视频对比区（spec.videoCompare）：A/B 双视频叠加 + 分割线 + 同步控制 ----
+    // ---- 视频对比区（spec.videoCompare）：节点内=轻预览（分割线 + A/B 角标）----
     // 用法：videoCompare: ['video_a', 'video_b']（左=A 侧输入键, 右=B 侧输入键）。
     // 数据源链路与 compareInput 完全同构（节点包按同一契约 emit，见
     // docs/plans/video-widget-contract.md）：
@@ -2343,48 +2589,40 @@ function createNodeWidget(spec) {
     // 显示判据同 compareInput：cur.execution 存在且预览已完成（progress>=1）；
     // 无 preview url 时按 status==='success' 算完成（video-compare 这类纯对比节点
     // 没有视频输出，不能要求 preview 存在）。
-    // 同步语义：左侧（A）是主时钟——它挂任务①的胶片条，onSeek 顺手把 B 拉齐；
-    // 播放中 A 的 timeupdate/200ms 轮询发现两侧差 >0.05s 就校正 B。
+    // 分层（2026-11-27 用户反馈「节点画布 UI 太复杂」）：
+    //   · **节点内 = 轻预览**：只留对比核心形态——分割线拖动 + A/B 角标，视频静音
+    //     停在首帧（preload=metadata，无原生控件）；
+    //   · **弹窗 = 全功能**：点击对比区进 buildCompareVideoLightbox（与单视频弹窗
+    //     共用 buildLightboxShell），内有两侧视频 + 分割线 + 主侧胶片条 + 同步播放 +
+    //     单帧步进 + 帧号。
+    // 同步语义（弹窗内，见契约 §6）：左侧（A）是主时钟，seek 联动 B，播放中偏差
+    // >0.05s 校正 B。
     const vcmpWrap = h('div', 'display:none;margin-bottom:6px')
     if (Array.isArray(spec.videoCompare) && spec.videoCompare.length >= 2) {
       const vKeyA = String(spec.videoCompare[0] || '')
       const vKeyB = String(spec.videoCompare[1] || '')
-      const boxV = h('div', 'position:relative;width:100%;border-radius:8px;overflow:hidden;background:' + NW.mediaBg + ';user-select:none;touch-action:none')
+      const boxV = h('div', 'position:relative;width:100%;border-radius:8px;overflow:hidden;background:' + NW.mediaBg + ';user-select:none;touch-action:none;cursor:zoom-in')
       // B 侧在底层（流内元素，决定盒子高度）；A 侧绝对定位铺满 + clip-path 裁左半
       const vidB = h('video', 'width:100%;display:block;pointer-events:none;background:#000')
       vidB.muted = true
       vidB.loop = true
       vidB.playsInline = true
-      vidB.preload = 'auto'
+      vidB.preload = 'metadata'   // 轻预览：节点内只要能显示首帧
+      vidB.controls = false
       const vidA = h('video', 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;background:#000')
       vidA.muted = true
       vidA.loop = true
       vidA.playsInline = true
-      vidA.preload = 'auto'
-      // 对比区自带控制行（▶/⏸ 双联动 + 单帧步进），不叠原生 controls：B 侧是底层
-      // 叠加层，A 侧胶片条不可用时也靠控制行操作（原生 controls 会双重 UI）。
+      vidA.preload = 'metadata'
       vidA.controls = false
-      vidB.controls = false
       const divider = h('div', 'position:absolute;top:0;bottom:0;width:2px;background:#22d3ee;cursor:ew-resize;box-shadow:0 0 6px rgba(34,211,238,0.8)')
       const knob = h('div', 'position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:18px;height:18px;border-radius:50%;background:#22d3ee;color:#0b1220;font-size:10px;display:flex;align-items:center;justify-content:center;pointer-events:none', '⇄')
       divider.append(knob)
       const tagA = h('span', 'position:absolute;left:4px;top:4px;font-size:9px;background:var(--nw-media-bg, rgba(0,0,0,0.55));border-radius:4px;padding:1px 5px;color:' + NW.text + ';pointer-events:none', 'A')
       const tagB = h('span', 'position:absolute;right:4px;top:4px;font-size:9px;background:var(--nw-media-bg, rgba(0,0,0,0.55));border-radius:4px;padding:1px 5px;color:' + NW.text + ';pointer-events:none', 'B')
       boxV.append(vidB, vidA, divider, tagA, tagB)
-      // 控制行：▶/⏸ 双联动、◀▶ 单帧步进、f N / M 帧号
-      const vCtl = h('div', 'display:flex;align-items:center;gap:4px;margin-top:3px')
-      const vPlay = h('button', BTN_CSS, '▶ 播放')
-      vPlay.title = '两侧同步播放 / 暂停'
-      const vPrev = h('button', BTN_CSS, '◀ 帧')
-      vPrev.title = '上一帧（按估得 fps 步进）'
-      const vNext = h('button', BTN_CSS, '帧 ▶')
-      vNext.title = '下一帧（按估得 fps 步进）'
-      const vFrame = h('span', 'font-size:9px;color:var(--nw-text-faint, rgba(255,255,255,0.32));flex:1;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis', 'f ? / ?')
-      vCtl.append(vPlay, vPrev, vNext, vFrame)
-      // 左侧（A）胶片条：主时钟
-      const vScrubHost = h('div', '')
       const vHint = h('div', 'font-size:9px;color:var(--nw-text-faint, rgba(255,255,255,0.35));margin-top:2px')
-      vcmpWrap.append(boxV, vScrubHost, vCtl, vHint)
+      vcmpWrap.append(boxV, vHint)
 
       let dual = true
       let vRatio = 0.5
@@ -2410,104 +2648,12 @@ function createNodeWidget(spec) {
       window.addEventListener('touchmove', (e) => { if (vDragging) vMove(e) }, { passive: false })
       window.addEventListener('touchend', () => { vDragging = false })
 
-      let vScrub = null
       let srcA = ''
       let srcB = ''
       let missA = false
       let missB = false
       let errA = false
       let errB = false
-      let tickTimer = null
-
-      // fps：胶片条估得优先 → spec/outputs.fps → num_frames/时长 → 24
-      const fpsNow = () => {
-        const fromScrub = vScrub && typeof vScrub.getFps === 'function' ? Number(vScrub.getFps()) : 0
-        if (fromScrub > 0) return fromScrub
-        const hintFps = videoFpsHint(cur, spec)
-        if (hintFps > 0) return hintFps
-        const o2 = cur.outputs || {}
-        const nf = Number(o2.num_frames || o2.num_fields)
-        const dur = Number(vidA.duration)
-        if (isFinite(nf) && nf > 0 && isFinite(dur) && dur > 0) return nf / dur
-        return 24
-      }
-      const updateFrame = () => {
-        try {
-          const f = Math.max(1, fpsNow())
-          const dur = Number(vidA.duration)
-          const total = isFinite(dur) && dur > 0 ? Math.max(1, Math.round(dur * f)) : 0
-          const t = Number(vidA.currentTime) || 0
-          vFrame.textContent = total > 0
-            ? `f ${Math.min(total, Math.floor(t * f) + 1)} / ${total}`
-            : `f ${Math.floor(t * f) + 1} / ?`
-        } catch (_) { vFrame.textContent = 'f ? / ?' }
-      }
-      const syncB = (hard) => {
-        try {
-          const dur = Number(vidB.duration)
-          const t = Number(vidA.currentTime) || 0
-          if (!hard && Math.abs((Number(vidB.currentTime) || 0) - t) <= 0.05) return
-          vidB.currentTime = (isFinite(dur) && dur > 0) ? Math.min(t, Math.max(0, dur - 0.001)) : t
-        } catch (_) {}
-      }
-      const startTick = () => {
-        if (tickTimer) return
-        try { tickTimer = setInterval(() => { syncB(false); updateFrame() }, 200) } catch (_) { tickTimer = null }
-      }
-      const stopTick = () => {
-        if (!tickTimer) return
-        try { clearInterval(tickTimer) } catch (_) {}
-        tickTimer = null
-      }
-      const setPlayLabel = () => {
-        try { vPlay.textContent = vidA.paused ? '▶ 播放' : '⏸ 暂停' } catch (_) {}
-      }
-      vPlay.addEventListener('click', (e) => {
-        try { e.stopPropagation() } catch (_) {}
-        try {
-          if (vidA.paused) {
-            syncB(true)
-            const pa = vidA.play(); if (pa && pa.catch) pa.catch(() => {})
-            const pb = vidB.play(); if (pb && pb.catch) pb.catch(() => {})
-          } else {
-            vidA.pause()
-            vidB.pause()
-          }
-        } catch (_) {}
-        setPlayLabel()
-      })
-      const vStep = (dir) => {
-        try {
-          const f = Math.max(1, fpsNow())
-          const dur = Number(vidA.duration)
-          try { vidA.pause() } catch (_) {}
-          try { vidB.pause() } catch (_) {}
-          let t = Math.max(0, (Number(vidA.currentTime) || 0) + dir / f)
-          if (isFinite(dur) && dur > 0) t = Math.min(t, Math.max(0, dur - 1 / f))
-          vidA.currentTime = t
-          syncB(true)
-          updateFrame()
-        } catch (_) {}
-        setPlayLabel()
-      }
-      vPrev.addEventListener('click', (e) => { try { e.stopPropagation() } catch (_) {}; vStep(-1) })
-      vNext.addEventListener('click', (e) => { try { e.stopPropagation() } catch (_) {}; vStep(1) })
-      vidA.addEventListener('play', () => {
-        startTick()
-        setPlayLabel()
-        try { const pb = vidB.play(); if (pb && pb.catch) pb.catch(() => {}) } catch (_) {}
-      })
-      vidA.addEventListener('pause', () => {
-        stopTick()
-        setPlayLabel()
-        try { vidB.pause() } catch (_) {}
-      })
-      vidA.addEventListener('seeked', () => { syncB(true); updateFrame() })
-      vidA.addEventListener('timeupdate', () => { syncB(false); updateFrame() })
-      vidA.addEventListener('loadedmetadata', updateFrame)
-      vidB.addEventListener('loadedmetadata', () => { syncB(true) })
-      vidA.addEventListener('error', () => { errA = true; vSyncHint() })
-      vidB.addEventListener('error', () => { errB = true; vSyncHint() })
 
       const vSyncHint = () => {
         const bad = []
@@ -2515,9 +2661,22 @@ function createNodeWidget(spec) {
         if (missB || errB) bad.push(`B 侧（${vKeyB}）视频不可用：未物化且推理服务对象已驱逐`)
         vHint.textContent = bad.length
           ? bad.join('；')
-          : '拖动分割线对比 A / B（左侧胶片条为播放主时钟，下方可同步播放与单帧步进）'
+          : '拖动分割线对比 A / B（点击放大：弹窗内同步播放、单帧步进、帧号）'
       }
       vSyncHint()
+      // 点击（非拖分割线）→ 全功能对比弹窗；单侧可用时退化为单视频播放弹窗
+      boxV.addEventListener('click', () => {
+        if (!srcA && !srcB) return
+        const caption = (srcA && srcB) ? 'A（左）/ B（右）同步对比' : (srcA ? 'A 侧' : 'B 侧')
+        const lb = (srcA && srcB)
+          ? buildCompareVideoLightbox({
+            srcA, srcB, caption,
+            fps: videoFpsHint(cur, spec),
+            onClose: () => closeLightbox(),
+          })
+          : buildVideoLightbox(srcA || srcB, caption, 0, () => closeLightbox())
+        setLightbox(lb.overlay)
+      })
 
       const vLayout = (uA, uB) => {
         dual = !!(uA && uB)
@@ -2585,34 +2744,10 @@ function createNodeWidget(spec) {
         prevWrap.style.display = 'none'
         missA = !uA
         missB = !uB
-        if (uA && srcA !== uA) {
-          srcA = uA
-          errA = false
-          vidA.src = uA
-          // 换了片子 ⇒ 胶片条上的缩略图也过期了，拆掉让下面重建
-          if (vScrub) { try { vScrub.destroy() } catch (_) {}; vScrub = null }
-        }
+        if (uA && srcA !== uA) { srcA = uA; errA = false; vidA.src = uA }
         if (uB && srcB !== uB) { srcB = uB; errB = false; vidB.src = uB }
         vLayout(uA, uB)
         vSyncHint()
-        if (!vScrub) {
-          // 左侧挂胶片条当主时钟；抽帧失败/环境不支持时它自己退回原生 controls，
-          // 但对比区已有控制行 ⇒ 再关掉原生 controls 避免双重 UI。
-          vScrub = attachScrubber(vidA, vScrubHost, {
-            showControls: false,
-            fps: videoFpsHint(cur, spec),
-            onSeek: () => { syncB(true); updateFrame() },
-            // 抽帧中途降级时也别把原生 controls 叠到对比区（自带控制行）
-            onDegrade: () => { try { vidA.controls = false } catch (_) {} },
-          })
-          try { vidA.controls = false } catch (_) {}
-        }
-        updateFrame()
-      })
-      teardowns.push(() => {
-        stopTick()
-        if (vScrub) { try { vScrub.destroy() } catch (_) {} }
-        vScrub = null
       })
     }
 
@@ -3462,25 +3597,16 @@ function createNodeWidget(spec) {
     const mediaDeclared = !!(MEDIA_PARAM_KEY || spec.mediaImageOutput || spec.mediaVideoOutput)
     const mediaBox = h('div', 'display:none;position:relative;margin-bottom:4px;border-radius:8px;overflow:hidden;background:' + NW.mediaBg)
     const mediaImg = h('img', 'display:none;width:100%;border-radius:8px;cursor:zoom-in')
-    const mediaVideo = h('video', 'display:none;width:100%;background:#000;border-radius:8px')
-    mediaVideo.controls = true
+    const mediaVideo = h('video', 'display:none;width:100%;background:#000;border-radius:8px;cursor:zoom-in')
+    // **轻预览**（2026-11-27）：节点内只显示首帧、无原生控件、静音；胶片条/帧号/
+    // 播放控制全部在点击（或 ⛶）打开的全功能弹窗里（buildVideoLightbox）。
+    mediaVideo.controls = false
     mediaVideo.loop = true
     mediaVideo.muted = true
     mediaVideo.playsInline = true
-    mediaVideo.preload = 'auto'
-    // 落盘视频的胶片条拖动控件宿主（同上：抽帧失败自动退回原生 controls）
-    const mediaScrubHost = h('div', '')
-    let mediaScrub = null
-    let mediaScrubFor = ''
-    const dropMediaScrub = () => {
-      if (mediaScrub) { try { mediaScrub.destroy() } catch (_) {} }
-      mediaScrub = null
-      mediaScrubFor = ''
-      try { mediaScrubHost.textContent = '' } catch (_) {}
-      try { mediaVideo.controls = true } catch (_) {}
-    }
+    mediaVideo.preload = 'metadata'
     const mediaExpand = h('button', BTN_CSS + ';position:absolute;top:6px;right:6px;display:none', '⛶')
-    mediaExpand.title = '放大播放'
+    mediaExpand.title = '放大播放（胶片条 / 帧号 / 播放控制）'
     const mediaPlaceholder = h('div', 'padding:14px 8px;text-align:center;font-size:10px;color:var(--nw-text-faint, rgba(255,255,255,0.3))')
     mediaBox.append(mediaImg, mediaVideo, mediaPlaceholder, mediaExpand)
     const mediaPath = h('div', 'color:var(--nw-text-faint, rgba(255,255,255,0.4));margin-bottom:6px;word-break:break-all;font-size:10px')
@@ -3490,15 +3616,18 @@ function createNodeWidget(spec) {
         if (!mediaImg.src || mediaImg.style.display === 'none') return
         setLightbox(buildImageLightbox(mediaImg.src, mediaPath.textContent, closeLightbox))
       })
-      mediaExpand.addEventListener('click', () => {
-        if (!mediaVideo.src) return
-        const t = mediaVideo.currentTime
+      // 视频点击 / ⛶ 同源：都进全功能播放弹窗（节点内只有静音首帧预览）
+      const openMediaLightbox = () => {
+        if (!mediaVideo.src || mediaVideo.style.display === 'none') return
+        const t = Number(mediaVideo.currentTime) || 0
         const lb = buildVideoLightbox(mediaVideo.src, mediaPath.textContent, t, () => {
           try { mediaVideo.currentTime = lb.video.currentTime } catch (_) {}
           closeLightbox()
         })
         setLightbox(lb.overlay)
-      })
+      }
+      mediaVideo.addEventListener('click', openMediaLightbox)
+      mediaExpand.addEventListener('click', openMediaLightbox)
       mediaImg.addEventListener('error', () => {
         mediaImg.style.display = 'none'
         mediaPlaceholder.style.display = 'block'
@@ -3513,7 +3642,7 @@ function createNodeWidget(spec) {
     // 本地图片/视频、▶重放、实时预览开关）→ 参数控件 → 输出。图像预览一律置顶，
     // 手机窄画布上不必往下滚就能看到结果；无预览/无媒体/无重放的节点这些块是
     // display:none，不占位也不改变观感。
-    el.append(header, prevWrap, cmpWrap, vcmpWrap, paintWrap, psWrap, mmWrap, blWrap, tgWrap, mediaBox, mediaScrubHost, mediaPath, replayRow, peRow, controls, outBox)
+    el.append(header, prevWrap, cmpWrap, vcmpWrap, paintWrap, psWrap, mmWrap, blWrap, tgWrap, mediaBox, mediaPath, replayRow, peRow, controls, outBox)
     if (spec.note) el.append(h('div', 'font-size:9px;color:var(--nw-text-faint, rgba(255,255,255,0.3));margin-top:4px', spec.note))
 
     let lastPreviewUrl = ''
@@ -3546,24 +3675,23 @@ function createNodeWidget(spec) {
         if (!prevInfo.textContent || running) {
           prevInfo.textContent = prog !== null ? `进度 ${Math.round(prog * 100)}%` : ''
         }
-        // 胶片条拖动控件：只在**完成态**（progress>=1、或无 progress 且非 running）
-        // 上，且仅在视频时；执行中视频还在写盘，抽帧会拿到半截/黑帧 ⇒ 保留原生
-        // controls（降级路径也是它）。
+        // **轻预览**：完成态节点内无原生控件（只显示首帧），交互全部进弹窗；
+        // 执行中（视频还在写盘）保留原生 controls —— 行为保持现状（2026-11-27）。
         const done = !running && (prog === null || prog >= 1)
-        const wantScrub = isVid && done
-        if (wantScrub && prevScrubFor !== effective) {
-          dropPrevScrub()
-          prevScrubFor = effective
-          prevScrub = attachScrubber(prevVideo, prevScrubHost, { fps: videoFpsHint(p, spec) })
-        } else if (!wantScrub && prevScrubFor) {
-          dropPrevScrub()
+        if (isVid) {
+          try { prevVideo.controls = !done } catch (_) {}
+          try { prevVideo.muted = done } catch (_) {}
+          try { prevVideo.preload = done ? 'metadata' : 'auto' } catch (_) {}
+          prevExpand.style.display = done ? 'inline-block' : 'none'
+        } else {
+          prevExpand.style.display = 'none'
         }
       } else {
         // 无预览帧：不展示（媒体一律经预览帧中转 GET preview-frame 或媒体代理
         // service-proxy 拉取；outputs/metadata 禁止内嵌 base64/data URL）
         prevWrap.style.display = 'none'
         lastPreviewUrl = ''
-        dropPrevScrub()
+        prevExpand.style.display = 'none'
         try { prevVideo.pause(); prevVideo.removeAttribute('src'); prevVideo.load() } catch (e) {}
       }
       const o = p.outputs || {}
@@ -3595,7 +3723,6 @@ function createNodeWidget(spec) {
         if (dedupeVideo) {
           mediaBox.style.display = 'none'
           mediaPath.textContent = path + (o.size_bytes ? `（${(Number(o.size_bytes) / 1024).toFixed(0)}KB）` : '')
-          if (mediaScrubFor) dropMediaScrub()
         } else if (path && !wired) {
           const src = mediaUrl(path)
           mediaBox.style.display = 'block'
@@ -3606,14 +3733,6 @@ function createNodeWidget(spec) {
           const el2 = isVideo ? mediaVideo : mediaImg
           if (el2.dataset.path !== path) { el2.src = src; el2.dataset.path = path }
           mediaPath.textContent = path + (o.size_bytes ? `（${(Number(o.size_bytes) / 1024).toFixed(0)}KB）` : '')
-          // 落盘/本地视频直接换胶片条（文件已完整写盘，可安全抽帧）
-          if (isVideo) {
-            if (mediaScrubFor !== path) {
-              dropMediaScrub()
-              mediaScrubFor = path
-              mediaScrub = attachScrubber(mediaVideo, mediaScrubHost, { fps: videoFpsHint(p, spec) })
-            }
-          } else if (mediaScrubFor) dropMediaScrub()
         } else if (fromParam) {
           // 无路径或绑定态：占位提示
           mediaBox.style.display = 'block'
@@ -3625,11 +3744,9 @@ function createNodeWidget(spec) {
             ? (spec.mediaVideoParam ? '视频路径由绑定提供，执行后可见' : '图片路径由绑定提供，执行后可见')
             : (spec.mediaVideoParam ? '未设置视频路径' : '未设置图片路径')
           mediaPath.textContent = ''
-          if (mediaScrubFor) dropMediaScrub()
         } else {
           mediaBox.style.display = 'none'
           mediaPath.textContent = ''
-          if (mediaScrubFor) dropMediaScrub()
         }
       }
       outBox.textContent = ''
@@ -3656,8 +3773,6 @@ function createNodeWidget(spec) {
         document.removeEventListener('keydown', onEsc)
         // 视频胶片条/同步轮询等有生命周期的资源必须显式撤掉（el.textContent='' 只
         // 摘 DOM，interval 与事件监听会泄漏）
-        try { dropPrevScrub() } catch (_) {}
-        try { dropMediaScrub() } catch (_) {}
         for (const fn of teardowns) { try { fn() } catch (_) {} }
         el.textContent = ''
       },

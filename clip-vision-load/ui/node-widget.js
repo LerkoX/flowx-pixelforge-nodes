@@ -949,20 +949,37 @@ function createVideoScrubber(video, opts) {
     } catch (_) { done(false); return }
     timer = setTimeout(() => done(false), ms || 2500)
   })
+  // 缩略图按 object-fit: cover 绘制——等比缩放 + 居中裁剪，**不拉伸**。
+  // 事故（批次①）：直接把整帧 drawImage 进 cw×ch 格子，竖屏视频（480×832）被
+  // 压成扁的。正确做法是先按格子宽高比裁源矩形（源更宽裁宽、源更高裁高，两个
+  // 方向都居中），再用 9 参 drawImage 一次铺满格子——不引入临时 canvas。
   const drawCell = (v, cell) => {
     try {
       const ctx = cell.getContext('2d')
       if (!ctx || typeof ctx.drawImage !== 'function') return false
-      const sw = Number(v.videoWidth) || 0
-      const sh = Number(v.videoHeight) || 0
-      if (!sw || !sh) return false
+      const srcW = Number(v.videoWidth) || 0
+      const srcH = Number(v.videoHeight) || 0
+      if (!srcW || !srcH) return false
       const cw = cell.width || SCRUB_CELL_W
       const ch = cell.height || SCRUB_CELL_H
-      const scale = Math.max(cw / sw, ch / sh)
-      const dw = sw * scale
-      const dh = sh * scale
+      const srcRatio = srcW / srcH
+      const cellRatio = cw / ch
+      let sx = 0
+      let sy = 0
+      let sw = srcW
+      let sh = srcH
+      if (srcRatio > cellRatio) {
+        // 源更宽：整高保留，左右各裁 (srcW-sw)/2
+        sw = srcH * cellRatio
+        sx = (srcW - sw) / 2
+      } else if (srcRatio < cellRatio) {
+        // 源更高：整宽保留，上下各裁 (srcH-sh)/2
+        sh = srcW / cellRatio
+        sy = (srcH - sh) / 2
+      }
+      // 比例一致的帧（如 16:9 源进 64×36 格子）两个分支都不进，整帧直出
       try { ctx.clearRect(0, 0, cw, ch) } catch (_) {}
-      ctx.drawImage(v, (cw - dw) / 2, (ch - dh) / 2, dw, dh)
+      ctx.drawImage(v, sx, sy, sw, sh, 0, 0, cw, ch)
       return true
     } catch (_) { return false }
   }

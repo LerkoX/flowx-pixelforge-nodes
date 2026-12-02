@@ -31,7 +31,22 @@ const only = process.argv.slice(2)
 // ---------- DOM / 浏览器 API stub ----------
 // 够 widget-base 跑通渲染与事件：cssText 要拆成逐条声明（遮罩靠 style.position
 // 判定）、append/remove 要真维护父子关系（弹层靠 overlay.remove() 关）。
-const ctx2d = new Proxy({}, { get: (t, k) => (k === 'canvas' ? {} : () => {}) })
+// ctx2d：Proxy 兜底（未实现的方法一律 noop，绝不让 widget 抛异常），但 drawImage
+// 要真记录参数——胶片条缩略图的 object-fit: cover 裁剪全靠它，「有没有硬拉伸」只有
+// 比对源矩形/目标矩形的比例才能断出来。
+const drawImageCalls = []
+const ctx2d = new Proxy({}, {
+  get: (t, k) => {
+    if (k === 'canvas') return {}
+    if (k === 'drawImage') return (...args) => { drawImageCalls.push(args) }
+    return () => {}
+  },
+})
+// 记录型真 2d context（8.2 段 canvas stub 用：既要数「画了几格」，也要看怎么画的）
+const mkRecordingCtx = (onDraw) => ({
+  drawImage(...args) { drawImageCalls.push(args); if (onDraw) onDraw(args) },
+  clearRect() {},
+})
 function mkEl(tag) {
   return {
     tagName: tag, children: [], dataset: {}, _text: '', _h: {},
@@ -870,12 +885,12 @@ if (typeof mkScrub === 'function') {
     return v
   }
 
-  // canvas 计数：只看这 16 格有没有真画上缩略图
+  // canvas 计数：只看这 16 格有没有真画上缩略图（同时记录 drawImage 参数）
   let drawn = 0
   global.document.createElement = (tag) => {
     const el2 = RealCreate(tag)
     if (tag === 'canvas') {
-      el2.getContext = () => ({ drawImage() { drawn++ }, clearRect() {} })
+      el2.getContext = () => mkRecordingCtx(() => { drawn++ })
     } else if (tag === 'video') {
       const fv = makeFakeVideo()
       // 把 mkEl 上已有的内容挪到假 video 上（style/listener 等都要保留）
@@ -923,6 +938,90 @@ if (typeof mkScrub === 'function') {
   } finally {
     global.document.createElement = RealCreate
   }
+}
+
+// 8.2b 缩略图绘制 = object-fit: cover（等比 + 居中裁剪，不硬拉伸）
+// 事故（批次①）：整帧硬塞进 64×36 格子，竖屏 480×832 被压扁。判据：drawImage 的
+// **源矩形**宽高比必须 ≈ 格子宽高比（=64/36），且明显不同于源帧宽高比（证明真裁了源，
+// 而不是把整帧拉进格子）；源矩形居中、整高（或整宽）保留；目标矩形铺满格子且单次绘制。
+if (typeof mkScrub === 'function') {
+  const CELL_W = 64
+  const CELL_H = 36
+  // 用给定帧尺寸跑一遍抽帧，收集 drawImage 参数（每次调用 args 原样存）
+  const runCover = async (srcW, srcH) => {
+    const calls = []
+    const restore = global.document.createElement
+    global.document.createElement = (tag) => {
+      if (tag === 'canvas') {
+        const c = RealCreate('canvas')
+        c.getContext = () => mkRecordingCtx((a) => calls.push(a))
+        return c
+      }
+      if (tag === 'video') {
+        const v = RealCreate('video')
+        v.duration = 2.0
+        v.videoWidth = srcW
+        v.videoHeight = srcH
+        v.readyState = 4
+        v.muted = false
+        v.paused = true
+        let s = ''
+        let t = 0
+        Object.defineProperty(v, 'src', {
+          configurable: true,
+          get: () => s,
+          set: (val) => { s = String(val); setTimeout(() => fire(v, 'loadedmetadata'), 0) },
+        })
+        Object.defineProperty(v, 'currentTime', {
+          configurable: true,
+          get: () => t,
+          set: (val) => { t = Number(val) || 0; setTimeout(() => fire(v, 'seeked'), 0) },
+        })
+        Object.defineProperty(v, 'requestVideoFrameCallback', { configurable: true, writable: true, value: () => 1 })
+        Object.defineProperty(v, 'cancelVideoFrameCallback', { configurable: true, writable: true, value: () => {} })
+        return v
+      }
+      return restore(tag)
+    }
+    try {
+      const fv = global.document.createElement('video')
+      fv.src = '/videos/FAKE'
+      const sc2 = mkScrub(fv, { fps: 25 })
+      await sleep(250)
+      if (sc2) sc2.destroy()
+    } finally {
+      global.document.createElement = restore
+    }
+    return calls
+  }
+  const checkCover = (label, srcW, srcH, calls) => {
+    const cellRatio = CELL_W / CELL_H
+    const srcRatio = srcW / srcH
+    check(`${label}: 16 格各一次 drawImage（不新建临时 canvas 中转）`, calls.length === 16)
+    check(`${label}: 全部用 9 参 drawImage（源矩形裁剪）`,
+      calls.length > 0 && calls.every((a) => a.length === 9))
+    if (!calls.length || calls.some((a) => a.length !== 9)) return
+    const srcRectRatio = calls.map((a) => a[3] / a[4])
+    check(`${label}: 源矩形宽高比 == 格子宽高比（cover 等比）`,
+      srcRectRatio.every((r) => Math.abs(r - cellRatio) < 1e-6))
+    check(`${label}: 源矩形宽高比 != 源帧宽高比（没有硬拉伸整帧）`,
+      srcRectRatio.every((r) => Math.abs(r - srcRatio) > 0.05))
+    check(`${label}: 目标矩形铺满格子 (0,0,${CELL_W},${CELL_H})`,
+      calls.every((a) => a[5] === 0 && a[6] === 0 && a[7] === CELL_W && a[8] === CELL_H))
+    check(`${label}: 裁切居中（两侧余量相等）`,
+      calls.every((a) => Math.abs(a[1] * 2 + a[3] - srcW) < 1e-6)
+      && calls.every((a) => Math.abs(a[2] * 2 + a[4] - srcH) < 1e-6))
+    if (srcRatio > cellRatio) {
+      check(`${label}: 源更宽 ⇒ 整高保留、只裁左右`,
+        calls.every((a) => Math.abs(a[4] - srcH) < 1e-6 && Math.abs(a[3] - srcH * cellRatio) < 1e-6))
+    } else {
+      check(`${label}: 源更高 ⇒ 整宽保留、只裁上下`,
+        calls.every((a) => Math.abs(a[3] - srcW) < 1e-6 && Math.abs(a[4] - srcW / cellRatio) < 1e-6))
+    }
+  }
+  // 竖屏（480×832，用户报的变形场景）与横屏（1920×800 非 16:9）各一套
+  checkCover('胶片条 cover·竖屏 480×832', 480, 832, await runCover(480, 832))
+  checkCover('胶片条 cover·横屏 1920×800', 1920, 800, await runCover(1920, 800))
 }
 
 // 8.3 视频对比区：**节点内=轻预览**（只有分割线 + A/B 角标），

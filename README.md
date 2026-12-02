@@ -1,5 +1,7 @@
 # PixelForge 节点包与共享镜像
 
+[![License](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+
 本仓库是节点包的**唯一事实源**：每个子目录一个节点包（`flowx.json` + `main.py` + `flowx_client.py`，
 部分带 `server_op.py`/`ui/`/`mock.py`）。Studio 通过 `node import` 导入这些包；
 docker 执行时从共享镜像 `lerkobba/flowx-pixelforge-nodes:v<BUNDLE_VERSION>` 的
@@ -492,3 +494,11 @@ traceback 直接指出来）。
 
 注意：中止一个**正在跑**的远程算子，服务端在**下一个检查点**（通常是步边界）才响应
 `check_cancelled()`——中途看到的 `running` 是设计，不是失败。
+
+## Contributing
+
+欢迎提交 Pull Request。首次贡献请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)（含 CLA 签署说明）。
+
+## License
+
+本项目以 [GPL-3.0-or-later](LICENSE) 协议开源，商业许可见 [COMMERCIAL.md](COMMERCIAL.md)。

@@ -1,0 +1,31 @@
+const WIDGET_SPEC = {
+  icon: '✂️',
+  title: '视频修整（H3 规格）',
+  fields: [
+    { key: 'service_url', label: '推理服务 service_url', kind: 'text', mono: true, advanced: true },
+    { key: 'service_url_host', label: '画布可达地址 service_url_host', kind: 'text', mono: true, advanced: true },
+    { key: 'video', label: '源视频对象 ID（video）', kind: 'text', mono: true },
+    { key: 'width', label: '目标宽 width（须与生成节点一致）', kind: 'number', default: 480 },
+    { key: 'height', label: '目标高 height（须与生成节点一致）', kind: 'number', default: 832 },
+    { key: 'fps', label: '目标帧率 fps（0=源，H3 内部 24）', kind: 'number', default: 24 },
+    { key: 'fit', label: '比例适配 fit', kind: 'select',
+      options: [
+        { value: 'cover', label: 'cover 中心裁到精确尺寸（推荐，零黑边）' },
+        { value: 'contain', label: 'contain 等比 + 黑边' },
+        { value: 'stretch', label: 'stretch 硬拉伸（不推荐）' },
+      ], default: 'cover' },
+    { key: 'align_frames', label: '帧数对齐 align_frames', kind: 'select',
+      options: [
+        { value: '17n+5', label: '17n+5（H3/Viggle 契约，向下取）' },
+        { value: 'none', label: 'none（不校验）' },
+      ], default: '17n+5' },
+    { key: 'min_frames', label: '时长下限 min_frames（帧）', kind: 'slider', min: 0, max: 365, step: 1, default: 125, advanced: true },
+    { key: 'max_duration', label: '时长上限 max_duration（秒，0=不限）', kind: 'slider', min: 0, max: 30, step: 1, default: 15, advanced: true },
+    { key: 'start', label: '起始帧 start（含）', kind: 'number', default: 0, advanced: true },
+    { key: 'end', label: '结束帧 end（不含，0=到尾）', kind: 'number', default: 0, advanced: true },
+    { key: 'strip_audio', label: '丢弃音轨（Viggle 换人建议开）', kind: 'toggle', default: 0 },
+    { key: 'job_timeout', label: 'job_timeout（秒）', kind: 'text', default: 1800, advanced: true },
+    { key: 'service_token', label: 'service_token（可空）', kind: 'text', mono: true, advanced: true },
+  ],
+  note: 'H3/Viggle 硬约束：帧数必须 17n+5（…107/124/141…，5~15s@24fps）、参考视频内部按自身宽高比重采样到 24fps——所以 width/height 必须与生成节点**完全一致**，fit 用 cover 中心裁（零黑边），否则人物被拉伸/漂移且不报错。典型用法：低清 480×832 生成 → 末端 FlashVSR ×2 超分，比直接 768 生成快得多。strip_audio=1 用于 Viggle 换人（参考视频不带音轨），H3 音频/口型链路保留 0。',
+}

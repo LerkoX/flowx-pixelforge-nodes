@@ -1,0 +1,214 @@
+{
+  "name": "video-trim",
+  "version": "1.0.0",
+  "displayName": "视频修整（H3 规格）",
+  "description": "把任意驱动视频修整成 H3 / Viggle 可直接消费的规格（服务端算子 video.trim）：帧窗裁剪 start/end → fps 归一（整数步长丢帧/复制）→ max_duration 截断 → 比例适配 fit（cover=中心裁到精确 width×height，零黑边、与目标画布几何对齐；contain=等比+黑边；stretch=旧硬拉伸）→ 帧数对齐 17n+5（向下取，不足 min_frames 报「时长不足 5s」）→ 音轨按帧窗截取（strip_audio=1 丢弃，否则 32kHz 立体声随 mp4 一起 mux）。输出 video 对象 ID + fps/帧数/宽高。H3/Viggle 对驱动视频有硬约束：num_frames 必须 17n+5、时长 5~15s（@24fps 即 124~365 帧），参考视频内部按自身宽高比重采样到 24fps 并落画布——宽高比不一致会导致参考 latent 与生成 latent 几何错位（人物被拉伸/漂移且不报错），所以「预裁到精确宽高」是硬要求，不是可选项。",
+  "category": "video",
+  "author": "flowx-team",
+  "tags": [
+    "video",
+    "inference",
+    "preprocess",
+    "h3",
+    "viggle"
+  ],
+  "icon": "✂️",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "executor_base.py",
+    "server_op.py"
+  ],
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": true,
+      "description": "推理服务地址，如 http://192.168.1.100:8889",
+      "source": {
+        "nodeRef": "inference-ensure",
+        "output": "service_url",
+        "description": "推荐由健康检查节点输出提供"
+      }
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "Studio 宿主机侧（画布）可达的服务地址（预览帧中转用）；docker 节点跑在远端宿主时 service_url 是容器内地址，必须单独绑本参数，留空则同 service_url"
+    },
+    {
+      "name": "video",
+      "type": "string",
+      "required": true,
+      "description": "源视频 VIDEO 对象 ID（如 LoadVideo.video / Gen.video / FlashVSR.video）。驱动视频不需要预先手工裁剪——本节点负责裁到 H3 规格"
+    },
+    {
+      "name": "start",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "起始帧序号（含，默认 0）。截段重跑/避开片头黑场用"
+    },
+    {
+      "name": "end",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "结束帧序号（不含，0=到尾）。语义同 load-video 的 start/end"
+    },
+    {
+      "name": "fps",
+      "type": "float",
+      "required": false,
+      "default": 24,
+      "description": "目标帧率（0=保持源 fps）。H3/Viggle 内部按 24fps 重采样参考视频——驱动视频直接给 24 最干净；源 30fps 降到 24 用整数步长丢帧（每 5 帧丢 1 帧），升帧则复制帧。与源相同则跳过"
+    },
+    {
+      "name": "width",
+      "type": "integer",
+      "required": false,
+      "default": 480,
+      "description": "目标宽（像素，取偶数）。必须与生成节点（H3 Gen / Wan）的宽一致——参考 latent 与生成 latent 几何对齐的硬要求。480×832 = H3 竖屏 480p 驱动视频常用档；低清生成后再接 FlashVSR 超分"
+    },
+    {
+      "name": "height",
+      "type": "integer",
+      "required": false,
+      "default": 832,
+      "description": "目标高（像素，取偶数）。竖屏 480×832；横屏 832×480；方屏 768×768。与 width 一起决定落画布的精确宽高比"
+    },
+    {
+      "name": "fit",
+      "type": "string",
+      "required": false,
+      "default": "cover",
+      "enum": [
+        "cover",
+        "contain",
+        "stretch"
+      ],
+      "description": "比例适配方式：cover=等比放大后中心裁到精确 width×height（默认，零黑边、几何对齐 Viggle/H3，推荐）；contain=等比装进画布 + 黑边补齐（保留全画面，黑边会进模型）；stretch=硬拉伸（不保比例，兼容 load-video 旧行为，不推荐）"
+    },
+    {
+      "name": "align_frames",
+      "type": "string",
+      "required": false,
+      "default": "17n+5",
+      "enum": [
+        "17n+5",
+        "none"
+      ],
+      "description": "帧数对齐：17n+5=向下取最大的 17k+5（H3/Viggle 帧数契约，默认；序列 …107、124、141…，向下取不补帧以免末段网格噪声）；none=不校验（自担风险，其他模型/纯剪辑场景用）"
+    },
+    {
+      "name": "min_frames",
+      "type": "integer",
+      "required": false,
+      "default": 125,
+      "description": "时长下限（帧）。125 = 5s@24fps 的名义下限；按 17k+5 序列下取后有效下限是 124（17×7+5，H3 的合法最小值），所以 124 帧通过、107 帧报「时长不足 5s」"
+    },
+    {
+      "name": "max_duration",
+      "type": "float",
+      "required": false,
+      "default": 15,
+      "description": "时长上限（秒，0=不限）。H3 的 num_frames 上限是 15s@24fps ≈365 帧，超了会被模型硬截（frames[:num_frames]）——这里先截，避免「以为喂了 20 秒其实只看了 15 秒」"
+    },
+    {
+      "name": "strip_audio",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "丢弃音轨（1=丢，0=保留）。Viggle-Animate 训练时参考视频不带音轨（ref_audio_t=0）→ 换人链路建议 1；H3 ref2va 音频参考/口型链路保留 0"
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "服务端 INFERENCE_TOKEN 鉴权令牌，未启用鉴权时留空"
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "required": false,
+      "default": 1800,
+      "description": "服务端任务超时（秒）。纯 CPU 解码/编码，124 帧 480×832 约 5~15s；大分辨率长片按体积放大"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "required": false,
+      "default": 5,
+      "description": "任务轮询间隔（秒）"
+    }
+  ],
+  "env": {
+    "SERVICE_URL": "{{ Param.service_url }}",
+    "SERVICE_URL_HOST": "{{ Param.service_url_host }}",
+    "VIDEO": "{{ Param.video }}",
+    "START": "{{ Param.start }}",
+    "END": "{{ Param.end }}",
+    "FPS": "{{ Param.fps }}",
+    "WIDTH": "{{ Param.width }}",
+    "HEIGHT": "{{ Param.height }}",
+    "FIT": "{{ Param.fit }}",
+    "ALIGN_FRAMES": "{{ Param.align_frames }}",
+    "MIN_FRAMES": "{{ Param.min_frames }}",
+    "MAX_DURATION": "{{ Param.max_duration }}",
+    "STRIP_AUDIO": "{{ Param.strip_audio }}",
+    "SERVICE_TOKEN": "{{ Param.service_token }}",
+    "JOB_TIMEOUT": "{{ Param.job_timeout }}",
+    "POLL_INTERVAL": "{{ Param.poll_interval }}"
+  },
+  "outputs": [
+    {
+      "name": "video",
+      "type": "string",
+      "description": "修整后的 VIDEO 对象 ID（接 H3 TrLoad/Encode/Gen、Wan-Animate2 animate、FlashVSR 等）"
+    },
+    {
+      "name": "fps",
+      "type": "integer",
+      "description": "输出帧率（0 输入时跟随源；否则取整后的目标 fps）"
+    },
+    {
+      "name": "num_frames",
+      "type": "integer",
+      "description": "输出帧数（align_frames=17n+5 时必为 17k+5）"
+    },
+    {
+      "name": "width",
+      "type": "integer",
+      "description": "输出帧宽"
+    },
+    {
+      "name": "height",
+      "type": "integer",
+      "description": "输出帧高"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 340,
+    "height": 560,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 2100,
+  "executor": {
+    "supportedTypes": [
+      "local",
+      "docker"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2"
+}

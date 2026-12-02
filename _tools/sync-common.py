@@ -99,6 +99,8 @@ OP_FAMILIES = {
     "preprocess.py": ["preprocess-canny", "preprocess-depth",
                       "preprocess-openpose", "preprocess-face"],
     "flashvsr.py": ["video-flashvsr"],
+    # 驱动视频规格修整（H3/Viggle 硬约束：17n+5 / 5~15s / 精确宽高比）
+    "video_trim.py": ["video-trim"],
     # G7 预处理器族（7 算子）：独立文件 ⇒ 上传名 preprocess_<op>.py 不与三算子族撞车
     "preprocess_g7.py": ["preprocess-anyline", "preprocess-lineart",
                          "preprocess-softedge", "preprocess-scribble",

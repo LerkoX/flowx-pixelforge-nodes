@@ -710,16 +710,33 @@ function videoFpsHint(p, spec) {
 //  · 缩略图由**隐藏副 <video>**（同 src、muted、preload=auto）按时间均匀 seek 后
 //    drawImage 到离屏 canvas 抽帧，再拼成胶片条——不动主视频的播放位置；
 //    同源 URL（/api/v1/... 代理或 /videos/ 直连）不会污染 canvas，无需 crossOrigin。
-//  · 拖动/点按胶片条即 seek（pointer capture）；快速拖动靠「seek 未完成时只记最新
-//    目标时间、seeked 后自动续上」合并请求（浏览器本身也会合并）。
+//  · **canvas 自适应（治手机端缩略图变形/发糊）**：每格 canvas 的 backing 尺寸 =
+//    (容器实测 CSS 宽 − gap 合计) ÷ 16 × devicePixelRatio（高 = 条高 × dpr），绘制用
+//    setTransform(dpr,0,0,dpr,0,0) 回到 CSS 像素坐标（16 格 backing 合计 = 条宽 × dpr）
+//    —— 不再用固定常量 64×36 让 CSS 去拉伸（窄容器会把整条压缩，每格再次变形；
+//    且未处理 dpr 高分屏必糊）。挂载时 + 弹窗打开时各测一次，window resize /
+//    ResizeObserver 变化时重设尺寸并用**已抽好的缩略图缓存**重绘（不重新抽帧）。
+//    测不到宽度（stub / 未挂载 / display:none）⇒ 回退旧常量路径（64×36 + flex 均分），
+//    绝不炸。
+//  · 拖动/点按胶片条即 seek（pointer capture）。**拖动跳闪治理**：拖动期间 dragging
+//    置位，播放头位置只跟指针（timeupdate/seeked 回写被忽略，移动端 seek 异步慢，
+//    回写与指针互相打架会反复跳）；拖动中 seek 按 ≥120ms 节流（定时器合并补跳），
+//    松手后精 seek 一次；拖动开始时若在播放先 pause 并记状态，松手恢复播放态。
+//    抽帧用**独立隐藏 clone <video>**（aux），与主视频的播放/seek 互不影响。
 //  · 帧号「第 N 帧 / 总帧数 · t 秒」：fps 优先取调用方给的（spec/outputs），否则
 //    用 requestVideoFrameCallback 的 mediaTime 差中位数估算，最后 24 兜底。
 //  · **防御式降级（硬要求）**：requestVideoFrameCallback / canvas 2d / seek 事件
 //    任一不可用，或抽帧过程中出错 ⇒ 本控件自我移除并把 <video> 交回原生 controls
 //    （返回 null，调用方什么都不用做；DOM stub 测试环境也绝不抛异常中断渲染）。
 const SCRUB_CELLS = 16
-const SCRUB_CELL_W = 64
-const SCRUB_CELL_H = 36
+const SCRUB_CELL_W = 64 // 回退格宽（测不到容器宽度时用，见 SCRUB_MIN_CSS_W）
+const SCRUB_CELL_H = 36 // 回退格高
+const TAPE_CSS_H = 34 // 胶片条 CSS 高（tape style height:34px）
+const SCRUB_MIN_CSS_W = 64 // 实测宽 < 此值视为「测不到」⇒ 回退常量路径
+const DRAG_SEEK_MS = 120 // 拖动中 seek 节流间隔（ms）
+const THUMB_MAX = 512 // 每格缓存缩略图的长边上限（resize 重绘的源，控内存）
+// 回退格样式（原样）；自适应时改成固定 px 宽 + flex:0 0 auto
+const SCRUB_CELL_CSS = 'flex:1 1 0;min-width:0;height:100%;display:block;background:rgba(255,255,255,0.05)'
 
 function createVideoScrubber(video, opts) {
   const o = opts || {}
@@ -748,20 +765,33 @@ function createVideoScrubber(video, opts) {
   let seekBusy = false
   const samples = []
   let lastMediaTime = -1
+  // 拖动状态（声明在顶部：syncHead 也要读，避开 TDZ）
+  let dragging = false
+  let dragRatio = 0
+  let dragWasPlaying = false
+  let dragLastSeekAt = 0 // 上次拖动 seek 的时间戳（0 = 本次拖动还没 seek 过）
+  let dragTimer = 0
 
-  const el = h('div', 'margin-top:3px')
+  const el = h('div', 'margin-top:3px;touch-action:none')
   const tape = h('div', [
     'position:relative', 'display:flex', 'height:34px', 'gap:1px',
     'border-radius:6px', 'overflow:hidden', 'background:' + NW.mediaBg,
     'cursor:ew-resize', 'touch-action:none', 'user-select:none', '-webkit-user-select:none',
   ].join(';'))
   const cells = []
+  // 每格缓存的「原比例」缩略图（canvas）——窗口/容器宽度变化时重绘用，不重新抽帧
+  const frames = []
+  // 几何（applyGeometry 维护）：格 CSS 宽/高 + 绘制 dpr；geoAdaptive=false 时为回退常量路径
+  let cellCssW = SCRUB_CELL_W
+  let cellCssH = SCRUB_CELL_H
+  let paintDpr = 1
+  let geoAdaptive = false
   try {
     for (let i = 0; i < SCRUB_CELLS; i++) {
       const c = document.createElement('canvas')
       c.width = SCRUB_CELL_W
       c.height = SCRUB_CELL_H
-      c.style.cssText = 'flex:1 1 0;min-width:0;height:100%;display:block;background:rgba(255,255,255,0.05)'
+      c.style.cssText = SCRUB_CELL_CSS
       cells.push(c)
       tape.append(c)
     }
@@ -796,6 +826,19 @@ function createVideoScrubber(video, opts) {
   const syncHead = () => {
     try {
       const dur = durationOf()
+      // 拖动中：播放头只跟指针（拖动位置），忽略 timeupdate / seeked 回写。
+      // 移动端 seek 异步慢，回写与指针位置互相打架 → 画面反复跳。
+      if (dragging) {
+        head.style.left = 'calc(' + (dragRatio * 100).toFixed(2) + '% - 1px)'
+        if (!showControls) return
+        const f = useFps()
+        const total = dur > 0 ? Math.max(1, Math.round(dur * f)) : 0
+        const t = dur > 0 ? Math.min(dur, Math.max(0, dragRatio * dur)) : 0
+        const n = total > 0 ? Math.min(total, Math.floor(t * f) + 1) : 0
+        if (total > 0) label.textContent = `第 ${n} 帧 / ${total} 帧 · ${t.toFixed(2)} 秒`
+        else if (dur > 0) label.textContent = `${t.toFixed(2)} 秒`
+        return
+      }
       const t = Number(video.currentTime) || 0
       const pct = dur > 0 ? Math.min(100, Math.max(0, (t / dur) * 100)) : 0
       head.style.left = 'calc(' + pct.toFixed(2) + '% - 1px)'
@@ -858,28 +901,73 @@ function createVideoScrubber(video, opts) {
       : (e && e.touches && e.touches[0] ? e.touches[0].clientX : rect.left)
     return Math.min(1, Math.max(0, (Number(cx) - rect.left) / rect.width))
   }
-  const seekToRatio = (e) => {
+
+  // ---- 拖动节流 seek：拖动中最多每 DRAG_SEEK_MS 赋一次 currentTime ----
+  // 移动端 seek 异步慢（赋一次要几百 ms 才到位），每次 pointermove 都赋值会积压 +
+  // 播放头回写互相打架 ⇒ 画面反复跳。故：间隔够就立刻 seek，不够就挂一个定时器补最后一跳。
+  const nowMs = () => { try { return Date.now() } catch (_) { return 0 } }
+  const dragTargetTime = () => {
+    const dur = durationOf()
+    if (!dur) return 0
+    return Math.min(dur, Math.max(0, dragRatio * dur))
+  }
+  const doDragSeek = () => {
     const dur = durationOf()
     if (!dur) return
-    pendingSeek = Math.min(dur, Math.max(0, ratioAt(e) * dur))
-    applySeek()
+    const t = dragTargetTime()
+    dragLastSeekAt = nowMs() || 1
+    try { video.currentTime = t } catch (_) {}
+    if (onSeekCb) { try { onSeekCb(t) } catch (_) {} }
   }
-  let dragging = false
+  const scheduleDragSeek = () => {
+    const now = nowMs()
+    const gap = dragLastSeekAt ? (now - dragLastSeekAt) : Infinity
+    if (gap >= DRAG_SEEK_MS) { doDragSeek(); return }
+    if (dragTimer) return
+    try {
+      dragTimer = setTimeout(() => {
+        dragTimer = 0
+        if (!destroyed && !degraded && dragging) doDragSeek()
+      }, Math.max(16, DRAG_SEEK_MS - gap))
+    } catch (_) { dragTimer = 0 }
+  }
+
   tape.addEventListener('pointerdown', (e) => {
     dragging = true
+    dragRatio = ratioAt(e)
+    dragLastSeekAt = 0
+    if (dragTimer) { try { clearTimeout(dragTimer) } catch (_) {}; dragTimer = 0 }
+    // 拖动期间暂停（移动端边播边 seek 会更卡更跳），记状态里松手恢复
+    try { dragWasPlaying = !video.paused } catch (_) { dragWasPlaying = false }
+    if (dragWasPlaying) { try { video.pause() } catch (_) {} }
     try { tape.setPointerCapture(e.pointerId) } catch (_) {}
     try { e.preventDefault() } catch (_) {}
     try { e.stopPropagation() } catch (_) {}
-    seekToRatio(e)
+    syncHead() // 播放头立刻跟手，不等 seek 完成
+    scheduleDragSeek()
   })
   tape.addEventListener('pointermove', (e) => {
     if (!dragging) return
     try { e.preventDefault() } catch (_) {}
-    seekToRatio(e)
+    dragRatio = ratioAt(e)
+    syncHead() // 播放头跟指针（不等 seek，也不被 seek 回写拖回）
+    scheduleDragSeek() // currentTime 赋值节流
   })
   const endDrag = (e) => {
+    if (!dragging) return
     dragging = false
-    try { tape.releasePointerCapture(e.pointerId) } catch (_) {}
+    if (dragTimer) { try { clearTimeout(dragTimer) } catch (_) {}; dragTimer = 0 }
+    try { tape.releasePointerCapture(e && e.pointerId) } catch (_) {}
+    // 松手：精 seek 一次（不受节流），播放头交还给视频时间
+    doDragSeek()
+    syncHead()
+    if (dragWasPlaying) {
+      dragWasPlaying = false
+      try {
+        const pr = video.play()
+        if (pr && typeof pr.catch === 'function') pr.catch(() => {})
+      } catch (_) {}
+    }
   }
   tape.addEventListener('pointerup', endDrag)
   tape.addEventListener('pointercancel', endDrag)
@@ -953,36 +1041,167 @@ function createVideoScrubber(video, opts) {
   // 事故（批次①）：直接把整帧 drawImage 进 cw×ch 格子，竖屏视频（480×832）被
   // 压成扁的。正确做法是先按格子宽高比裁源矩形（源更宽裁宽、源更高裁高，两个
   // 方向都居中），再用 9 参 drawImage 一次铺满格子——不引入临时 canvas。
-  const drawCell = (v, cell) => {
+  // 裁剪数学保持不变；唯一变化是 cw/ch 改用**实测 CSS 格宽/格高**（cellCssW/H），
+  // 且 ctx 已按 paintDpr 缩放（canvas backing = CSS px × dpr，高分屏不糊）。
+  const coverRect = (srcW, srcH, cw, ch) => {
+    const srcRatio = srcW / srcH
+    const cellRatio = cw / ch
+    let sx = 0
+    let sy = 0
+    let sw = srcW
+    let sh = srcH
+    if (srcRatio > cellRatio) {
+      // 源更宽：整高保留，左右各裁 (srcW-sw)/2
+      sw = srcH * cellRatio
+      sx = (srcW - sw) / 2
+    } else if (srcRatio < cellRatio) {
+      // 源更高：整宽保留，上下各裁 (srcH-sh)/2
+      sh = srcW / cellRatio
+      sy = (srcH - sh) / 2
+    }
+    // 比例一致的帧（如 16:9 源进 64×36 格子）两个分支都不进，整帧直出
+    return { sx, sy, sw, sh }
+  }
+  const paintCell = (ctx, src, srcW, srcH) => {
+    const cw = cellCssW
+    const ch = cellCssH
+    const r = coverRect(srcW, srcH, cw, ch)
+    try { ctx.setTransform(paintDpr, 0, 0, paintDpr, 0, 0) } catch (_) {}
+    try { ctx.clearRect(0, 0, cw, ch) } catch (_) {}
+    ctx.drawImage(src, r.sx, r.sy, r.sw, r.sh, 0, 0, cw, ch)
+  }
+  const drawCell = (v, idx) => {
     try {
+      const cell = cells[idx]
+      if (!cell) return false
       const ctx = cell.getContext('2d')
       if (!ctx || typeof ctx.drawImage !== 'function') return false
       const srcW = Number(v.videoWidth) || 0
       const srcH = Number(v.videoHeight) || 0
       if (!srcW || !srcH) return false
-      const cw = cell.width || SCRUB_CELL_W
-      const ch = cell.height || SCRUB_CELL_H
-      const srcRatio = srcW / srcH
-      const cellRatio = cw / ch
-      let sx = 0
-      let sy = 0
-      let sw = srcW
-      let sh = srcH
-      if (srcRatio > cellRatio) {
-        // 源更宽：整高保留，左右各裁 (srcW-sw)/2
-        sw = srcH * cellRatio
-        sx = (srcW - sw) / 2
-      } else if (srcRatio < cellRatio) {
-        // 源更高：整宽保留，上下各裁 (srcH-sh)/2
-        sh = srcW / cellRatio
-        sy = (srcH - sh) / 2
-      }
-      // 比例一致的帧（如 16:9 源进 64×36 格子）两个分支都不进，整帧直出
-      try { ctx.clearRect(0, 0, cw, ch) } catch (_) {}
-      ctx.drawImage(v, sx, sy, sw, sh, 0, 0, cw, ch)
+      paintCell(ctx, v, srcW, srcH)
       return true
     } catch (_) { return false }
   }
+  // 每格再缓存一份「原比例」缩略图（长边 ≤ THUMB_MAX）：容器宽度/窗口尺寸变化时
+  // 用缓存重绘（cover 按新格宽重新裁），**不重新抽帧**。源保持原比例，所以格宽比
+  // 变了也能正确重新裁（若缓存已裁成旧格比，二次裁会失真）。
+  const cacheFrame = (v, idx) => {
+    try {
+      const srcW = Number(v.videoWidth) || 0
+      const srcH = Number(v.videoHeight) || 0
+      if (!srcW || !srcH) return null
+      const scale = Math.min(1, THUMB_MAX / Math.max(srcW, srcH))
+      const cw = Math.max(1, Math.round(srcW * scale))
+      const ch = Math.max(1, Math.round(srcH * scale))
+      const c = document.createElement('canvas')
+      c.width = cw
+      c.height = ch
+      const cx = c.getContext('2d')
+      if (!cx || typeof cx.drawImage !== 'function') return null
+      cx.drawImage(v, 0, 0, srcW, srcH, 0, 0, cw, ch)
+      frames[idx] = { c, w: cw, h: ch }
+      return frames[idx]
+    } catch (_) { return null }
+  }
+  const redrawCellsFromCache = () => {
+    for (let i = 0; i < cells.length; i++) {
+      const f = frames[i]
+      if (!f) continue
+      try {
+        const ctx = cells[i].getContext('2d')
+        if (!ctx || typeof ctx.drawImage !== 'function') continue
+        paintCell(ctx, f.c, f.w, f.h)
+      } catch (_) {}
+    }
+  }
+
+  // ---- canvas 自适应几何：backing = 实测 CSS 宽 ÷ 格数 × dpr ----
+  // 每格宽 = (实测 CSS 宽 − gap 合计) / 格数（不再用常量格宽），cellRatio 随实测值。
+  const dprOf = () => {
+    try {
+      const d = Number(typeof window !== 'undefined' ? window.devicePixelRatio : 1)
+      if (isFinite(d) && d > 0) return Math.min(4, d)
+    } catch (_) {}
+    return 1
+  }
+  const applyGeometry = () => {
+    const bw = Math.max(1, Math.round(cellCssW * paintDpr))
+    const bh = Math.max(1, Math.round(cellCssH * paintDpr))
+    // 样式保持「flex 均分 + height:100%」（= 每格 CSS 宽 实测宽/16、高 = 条高），
+    // 只改 canvas backing 尺寸 —— 这样布局零漂移，又不会让 CSS 去拉伸缩略图。
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i]
+      try {
+        c.width = bw
+        c.height = bh
+      } catch (_) {}
+    }
+  }
+  // 量一次容器；成功则更新几何并返回 true；测不到（stub/未挂载/display:none）返回 false
+  const measureGeometry = () => {
+    let w = 0
+    let hh = 0
+    try {
+      const r = tape.getBoundingClientRect()
+      w = Number(r && r.width) || 0
+      hh = Number(r && r.height) || 0
+    } catch (_) { return false }
+    if (!(w >= SCRUB_MIN_CSS_W)) return false
+    const gapTotal = SCRUB_CELLS - 1 // gap:1px
+    const cw = (w - gapTotal) / SCRUB_CELLS
+    if (!(cw > 2)) return false
+    cellCssW = cw
+    cellCssH = (hh >= 8 && hh <= 200) ? hh : TAPE_CSS_H
+    paintDpr = dprOf()
+    geoAdaptive = true
+    return true
+  }
+  const relayout = () => {
+    if (destroyed || degraded) return false
+    const pw = cellCssW
+    const ph = cellCssH
+    const pd = paintDpr
+    const pa = geoAdaptive
+    if (!measureGeometry()) return false
+    if (pa && pw === cellCssW && ph === cellCssH && pd === paintDpr) {
+      // 尺寸没变（常见：ResizeObserver 与 resize 都触发）⇒ 不必重设与重绘
+      return true
+    }
+    applyGeometry()
+    redrawCellsFromCache()
+    syncHead()
+    return true
+  }
+  // 首次测量可能为 0（控件还没插进文档）⇒ 几次退避重试，直到量到为止
+  let measureTimer = 0
+  let measureTries = 0
+  const MEASURE_RETRY_MS = [0, 50, 200, 600, 1500]
+  const scheduleMeasure = () => {
+    if (destroyed || degraded || measureTimer) return
+    if (measureTries >= MEASURE_RETRY_MS.length) return
+    const delay = MEASURE_RETRY_MS[measureTries++]
+    try {
+      measureTimer = setTimeout(() => {
+        measureTimer = 0
+        if (destroyed || degraded) return
+        if (!relayout()) scheduleMeasure()
+      }, delay)
+    } catch (_) { measureTimer = 0 }
+  }
+  const onWinResize = () => { try { relayout() } catch (_) {} }
+  let ro = null
+  try {
+    if (typeof ResizeObserver === 'function') {
+      ro = new ResizeObserver(() => { try { relayout() } catch (_) {} })
+      ro.observe(tape)
+    }
+  } catch (_) { ro = null }
+  try {
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', onWinResize)
+    }
+  } catch (_) {}
 
   const destroy = () => {
     destroyed = true
@@ -990,6 +1209,17 @@ function createVideoScrubber(video, opts) {
       if (rafId && typeof video.cancelVideoFrameCallback === 'function') video.cancelVideoFrameCallback(rafId)
     } catch (_) {}
     rafId = 0
+    // 定时器 / observers 全撤（拖动节流、退避重测、resize）
+    if (dragTimer) { try { clearTimeout(dragTimer) } catch (_) {}; dragTimer = 0 }
+    if (measureTimer) { try { clearTimeout(measureTimer) } catch (_) {}; measureTimer = 0 }
+    try { if (ro && typeof ro.disconnect === 'function') ro.disconnect() } catch (_) {}
+    ro = null
+    try {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('resize', onWinResize)
+      }
+    } catch (_) {}
+    dragging = false
     try { video.removeEventListener('seeked', onSeeked) } catch (_) {}
     try { video.removeEventListener('timeupdate', syncHead) } catch (_) {}
     try { video.removeEventListener('play', setPlayLabel) } catch (_) {}
@@ -997,6 +1227,7 @@ function createVideoScrubber(video, opts) {
     try { video.removeEventListener('ended', setPlayLabel) } catch (_) {}
     try { if (aux) { aux.removeAttribute('src'); if (aux.load) aux.load() } } catch (_) {}
     aux = null
+    frames.length = 0
     try { if (el.parent) el.remove() } catch (_) {}
   }
   // 降级：撤掉整个控件并把原生 controls 交回去（调用方/宿主不需要知道细节）
@@ -1030,7 +1261,9 @@ function createVideoScrubber(video, opts) {
         const sok = await seekAux(aux, t, 2500)
         if (destroyed || degraded) return null
         if (!sok) { if (++fails >= 3) return degrade(); continue }
-        if (!drawCell(aux, cells[i])) return degrade()
+        // 先抽一格原比例缩略图入缓存（resize 重绘的源），再 cover 画进格子
+        cacheFrame(aux, i)
+        if (!drawCell(aux, i)) return degrade()
       }
       syncHead()
       return true
@@ -1041,12 +1274,16 @@ function createVideoScrubber(video, opts) {
       aux = null
     }
   }
+  // 挂载时先量一次（贴进文档前量为 0 ⇒ 退避重试 + ResizeObserver / window resize 补）
+  relayout()
+  scheduleMeasure()
   extract()
 
   return {
     el,
     destroy,
     sync: syncHead,
+    layout: () => { try { return relayout() } catch (_) { return false } },
     seek: (t) => { pendingSeek = Math.max(0, Number(t) || 0); applySeek() },
     getFps: () => fps,
     frameInfo: () => frameInfo(),

@@ -47,6 +47,10 @@ const mkRecordingCtx = (onDraw) => ({
   drawImage(...args) { drawImageCalls.push(args); if (onDraw) onDraw(args) },
   clearRect() {},
 })
+// 容器实测尺寸 stub：默认 10×10（「测不到」的小尺寸，胶片条会走回退常量路径）；
+// 8.2c 自适应断言把 defaultRect 改成真实容器宽度（如 320×34）。
+let defaultRect = { width: 10, height: 10, left: 0, top: 0 }
+const setDefaultRect = (r) => { defaultRect = r || { width: 10, height: 10, left: 0, top: 0 } }
 function mkEl(tag) {
   return {
     tagName: tag, children: [], dataset: {}, _text: '', _h: {},
@@ -75,7 +79,10 @@ function mkEl(tag) {
     },
     setAttribute() {}, getAttribute: () => null, removeAttribute() {},
     querySelector: () => null, querySelectorAll: () => [],
-    getContext: () => ctx2d, getBoundingClientRect: () => ({ width: 10, height: 10, left: 0, top: 0 }),
+    getContext: () => ctx2d,
+    getBoundingClientRect() {
+      return this._rect || defaultRect
+    },
     focus() {}, blur() {}, click() {}, setPointerCapture() {}, releasePointerCapture() {},
     play: () => Promise.resolve(), pause() {}, requestFullscreen: () => Promise.resolve(),
     get textContent() { return this._text }, set textContent(v) { this._text = v; this.children = [] },
@@ -92,7 +99,16 @@ global.document = {
   },
   querySelector: () => null,
 }
-global.window = { addEventListener() {}, removeEventListener() {}, devicePixelRatio: 1 }
+// window 监听记录（胶片条的 resize 重测靠它）
+const winHandlers = {}
+global.window = {
+  addEventListener(ev, fn) { (winHandlers[ev] = winHandlers[ev] || []).push(fn) },
+  removeEventListener(ev, fn) {
+    const l = winHandlers[ev] || []; const i = l.indexOf(fn); if (i >= 0) l.splice(i, 1)
+  },
+  devicePixelRatio: 1,
+}
+const fireWin = (ev) => (winHandlers[ev] || []).slice().forEach((fn) => fn({ type: ev }))
 global.Image = class { set src(v) {} }
 global.URL = { createObjectURL: () => 'blob:x' }
 global.fetch = async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => '' })
@@ -885,12 +901,12 @@ if (typeof mkScrub === 'function') {
     return v
   }
 
-  // canvas 计数：只看这 16 格有没有真画上缩略图（同时记录 drawImage 参数）
-  let drawn = 0
+  // canvas 绘制计数：按「canvas 实例」记（缓存层与呈现层都记，所以不能只数总数）；
+  // 真正算「画上缩略图」的是胶片条里的 16 个 cell canvas。
   global.document.createElement = (tag) => {
     const el2 = RealCreate(tag)
     if (tag === 'canvas') {
-      el2.getContext = () => mkRecordingCtx(() => { drawn++ })
+      el2.getContext = () => mkRecordingCtx(() => { el2._draws = (el2._draws || 0) + 1 })
     } else if (tag === 'video') {
       const fv = makeFakeVideo()
       // 把 mkEl 上已有的内容挪到假 video 上（style/listener 等都要保留）
@@ -912,7 +928,8 @@ if (typeof mkScrub === 'function') {
     const sc = mkScrub(fv, { fps: 25, onSeek: (t) => seeks.push(t) })
     check('createVideoScrubber: 支持的环境返回控制区', !!sc && !!sc.el)
     await sleep(150)
-    check('createVideoScrubber: 16 格缩略图全部画上', drawn === 16)
+    check('createVideoScrubber: 16 格缩略图全部画上',
+      findAllByTag(sc.el, 'canvas').filter((c) => c._draws > 0).length === 16)
     const labelEl = findAllByTag(sc.el, 'span').find((s) => /帧/.test(s._text))
     check('createVideoScrubber: 帧号「第 N 帧 / 总帧数 · t 秒」',
       !!labelEl && /^第 1 帧 \/ 50 帧 · 0\.00 秒$/.test(labelEl._text))
@@ -947,14 +964,21 @@ if (typeof mkScrub === 'function') {
 if (typeof mkScrub === 'function') {
   const CELL_W = 64
   const CELL_H = 36
-  // 用给定帧尺寸跑一遍抽帧，收集 drawImage 参数（每次调用 args 原样存）
+  // 用给定帧尺寸跑一遍抽帧，收集 drawImage 参数。
+  // 注意绘制分两层：呈现层（胶片条的 16 个 cell canvas，目标矩形 = 格子）与
+  // 缓存层（每格一份原比例缩略图，目标矩形 = 缓存尺寸，resize 重绘用）。
+  // 故按 canvas 实例分组，cover 断言只看**呈现层**。
   const runCover = async (srcW, srcH) => {
     const calls = []
     const restore = global.document.createElement
     global.document.createElement = (tag) => {
       if (tag === 'canvas') {
         const c = RealCreate('canvas')
-        c.getContext = () => mkRecordingCtx((a) => calls.push(a))
+        c.getContext = () => ({
+          drawImage(...a) { calls.push({ canvas: c, args: a }) },
+          clearRect() {},
+          setTransform(...a) { c._tf = a },
+        })
         return c
       }
       if (tag === 'video') {
@@ -983,16 +1007,25 @@ if (typeof mkScrub === 'function') {
       }
       return restore(tag)
     }
+    const cellCalls = []
+    const cacheCalls = []
     try {
       const fv = global.document.createElement('video')
       fv.src = '/videos/FAKE'
       const sc2 = mkScrub(fv, { fps: 25 })
       await sleep(250)
-      if (sc2) sc2.destroy()
+      if (sc2) {
+        const cellSet = new Set(findAllByTag(sc2.el, 'canvas'))
+        for (const c of calls) {
+          if (cellSet.has(c.canvas)) cellCalls.push(c.args)
+          else cacheCalls.push(c.args)
+        }
+        sc2.destroy()
+      }
     } finally {
       global.document.createElement = restore
     }
-    return calls
+    return { cellCalls, cacheCalls }
   }
   const checkCover = (label, srcW, srcH, calls) => {
     const cellRatio = CELL_W / CELL_H
@@ -1020,8 +1053,163 @@ if (typeof mkScrub === 'function') {
     }
   }
   // 竖屏（480×832，用户报的变形场景）与横屏（1920×800 非 16:9）各一套
-  checkCover('胶片条 cover·竖屏 480×832', 480, 832, await runCover(480, 832))
-  checkCover('胶片条 cover·横屏 1920×800', 1920, 800, await runCover(1920, 800))
+  for (const [label, w, h] of [['胶片条 cover·竖屏 480×832', 480, 832], ['胶片条 cover·横屏 1920×800', 1920, 800]]) {
+    const r = await runCover(w, h)
+    checkCover(label, w, h, r.cellCalls)
+    // 缓存层：每格一份**原比例**缩略图（源矩形 = 整帧），供容器宽度变化时重绘（不重新抽帧）
+    check(`${label}: 每格缓存一份原比例缩略图（resize 重绘源）`,
+      r.cacheCalls.length === 16
+      && r.cacheCalls.every((a) => a.length === 9 && a[1] === 0 && a[2] === 0 && a[3] === w && a[4] === h))
+  }
+}
+
+// 8.2c canvas 自适应（治手机窄容器变形/发糊）+ 拖动节流（治拖动跳闪）
+// 事故：①胶片条 canvas backing 是固定 64×36 常量，CSS 再拉伸到容器宽 → 手机窄容器
+// 整条横向压缩、每格再变形，且未处理 devicePixelRatio（高分屏发糊）；②拖动时每次
+// pointermove 都直接赋 currentTime，移动端 seek 异步 → 回写与指针位置互斗→画面跳。
+if (typeof mkScrub === 'function') {
+  const TAPE_W = 320
+  const TAPE_H = 34
+  const DPR = 2
+  const restoreCreate = global.document.createElement
+  const allDraws = []
+  const transforms = []
+  const vids = [] // 本段创建的所有 <video>（[0]=主视频，[1]=抽帧用的隐藏 clone）
+  const mkVideo = ({ w = 480, h = 832, dur = 2.0, playing = false } = {}) => {
+    const v = RealCreate('video')
+    v.duration = dur
+    v.videoWidth = w
+    v.videoHeight = h
+    v.readyState = 4
+    v.muted = false
+    v.paused = !playing
+    v.__seeks = []
+    v.__playCalls = 0
+    v.__pauseCalls = 0
+    let s = ''
+    let t = 0
+    Object.defineProperty(v, 'src', {
+      configurable: true,
+      get: () => s,
+      set: (val) => { s = String(val); setTimeout(() => fire(v, 'loadedmetadata'), 0) },
+    })
+    Object.defineProperty(v, 'currentTime', {
+      configurable: true,
+      get: () => t,
+      // 每次赋值都记账（节流断言的核心指标：赋值次数）
+      set: (val) => { t = Number(val) || 0; v.__seeks.push(t); setTimeout(() => fire(v, 'seeked'), 0) },
+    })
+    // 模拟播放漂移：改内部时间但**不记账**（用于验证拖动中回写被忽略）
+    v.__setRawTime = (val) => { t = Number(val) || 0 }
+    v.play = () => { v.__playCalls++; v.paused = false; return Promise.resolve() }
+    v.pause = () => { v.__pauseCalls++; v.paused = true }
+    Object.defineProperty(v, 'requestVideoFrameCallback', { configurable: true, writable: true, value: () => 1 })
+    Object.defineProperty(v, 'cancelVideoFrameCallback', { configurable: true, writable: true, value: () => {} })
+    return v
+  }
+  global.document.createElement = (tag) => {
+    if (tag === 'canvas') {
+      const c = RealCreate('canvas')
+      c.getContext = () => ({
+        drawImage(...a) { allDraws.push({ canvas: c, args: a }) },
+        clearRect() {},
+        setTransform(...a) { transforms.push(a) },
+      })
+      return c
+    }
+    if (tag === 'video') { const v = mkVideo(); vids.push(v); return v }
+    return restoreCreate(tag)
+  }
+  const prevDpr = global.window.devicePixelRatio
+  try {
+    setDefaultRect({ width: TAPE_W, height: TAPE_H, left: 0, top: 0 })
+    global.window.devicePixelRatio = DPR
+    const fv = global.document.createElement('video')
+    fv.paused = false // 拖动开始时在播放
+    fv.src = '/videos/FAKE2'
+    const seeks = []
+    const sc = mkScrub(fv, { fps: 25, onSeek: (t) => seeks.push(t) })
+    await sleep(150)
+    const cellEls = findAllByTag(sc.el, 'canvas')
+    const cellSet = new Set(cellEls)
+    const sumW = cellEls.reduce((s, c) => s + Number(c.width || 0), 0)
+    // 16 格 canvas 铺满「容器宽 − gap 合计」(15px)：backing 合计 = (宽 − gap) × dpr
+    const bandW = (TAPE_W - (16 - 1)) * DPR
+    check(`自适应: canvas backing 宽合计 == (容器实测宽 − gap) × dpr（${bandW}）`,
+      cellEls.length === 16 && Math.abs(sumW - bandW) <= 16)
+    check(`自适应: 每格 backing 高 == 条高 × dpr（${TAPE_H}×${DPR}）`,
+      cellEls.every((c) => c.height === TAPE_H * DPR))
+    // 每格宽 = (实测宽 − gap)/16（不再用常量 64）：cover 的源矩形宽高比必须等于
+    // 「实测格宽 / 条高」（格宽变了，cellRatio 必须跟着变）
+    const cellRatio = (TAPE_W - 15) / 16 / TAPE_H
+    const cellCalls = allDraws.filter((d) => cellSet.has(d.canvas)).map((d) => d.args)
+    check('自适应: cellRatio 随实测格宽（cover 源矩形比 == 实测格宽/条高）',
+      cellCalls.length === 16 && cellCalls.every((a) => Math.abs(a[3] / a[4] - cellRatio) < 1e-6))
+    check('自适应: 每格 CSS 宽仍由 flex 均分（不写死 64px 常量）',
+      cellEls.every((c) => !/px$/.test(String(c.style.width || ''))))
+    check('自适应: 绘制用 setTransform(dpr,...) 回到 CSS 像素坐标',
+      transforms.length > 0 && transforms.every((a) => a[0] === DPR))
+    check('自适应: 16 格缩略图均按新几何画上',
+      cellEls.filter((c) => allDraws.some((d) => d.canvas === c)).length === 16)
+    // 抽帧用的必须是**独立 clone**：拖动主视频不能扰动它（否则抽帧跟着跳/重抽）
+    const auxV = vids.find((v) => v !== fv)
+    check('抽帧: 用独立 clone（不与主视频共用）', !!auxV && auxV !== fv)
+    check('抽帧: clone 只被抽帧 seek 过（16 格）', !!auxV && auxV.__seeks.length === 16)
+    const cellDraws0 = allDraws.filter((d) => cellSet.has(d.canvas)).length
+    const cacheDraws0 = allDraws.filter((d) => !cellSet.has(d.canvas)).length
+
+    // ---- 拖动：pointerdown 立刻 seek 一次（无节流历史）----
+    const tape = findAllByTag(sc.el, 'div').find((d) => String(d.style.cursor) === 'ew-resize')
+    const evt = (x) => ({ clientX: x, pointerId: 1, preventDefault() {}, stopPropagation() {} })
+    fire(tape, 'pointerdown', evt(0))
+    check('拖动: 开始时若在播放则 pause 并记状态', fv.paused === true && fv.__pauseCalls === 1)
+    check('拖动: 按下即 seek 一次（节流窗口内只此一次）', fv.__seeks.length === 1)
+    // 连续快速拖动（模拟移动端 pointermove 高频）
+    for (const x of [32, 64, 96, 128, 160, 192]) fire(tape, 'pointermove', evt(x))
+    check('拖动: 连续 6 次 pointermove 不再额外赋 currentTime（≥120ms 节流生效）',
+      fv.__seeks.length === 1)
+    await sleep(30)
+    check('拖动: 30ms 内不追发 seek（仍在 120ms 节流窗口内）', fv.__seeks.length === 1)
+    // timeupdate / seeked 回写被忽略：内部时间被偷改成 0，播放头仍停在指针位置 60%
+    fv.__setRawTime(0)
+    fire(fv, 'timeupdate')
+    fire(fv, 'seeked')
+    const headEl = findAllByTag(sc.el, 'div').find((d) => String(d.style.width) === '2px')
+    check('拖动: 播放头只跟指针（timeupdate/seeked 回写被忽略）',
+      String(headEl.style.left).indexOf('60.00%') >= 0)
+    await sleep(140)
+    check('拖动: 超过节流窗口后定时器补发一次尾随 seek', fv.__seeks.length === 2)
+    // 松手：精 seek 一次（不受节流限制）+ 恢复播放态
+    fire(tape, 'pointerup', evt(192))
+    check('松手: 精 seek 一次（不受节流）', fv.__seeks.length === 3)
+    check('松手: 精确 seek 到最后指针位置（192/320×2s = 1.2s）',
+      Math.abs(fv.__seeks[2] - 1.2) < 0.01 && Math.abs(Number(fv.currentTime) - 1.2) < 0.01)
+    check('松手: 恢复播放（拖动开始时在播）', fv.__playCalls === 1 && fv.paused === false)
+    // 松手后播放头回到视频时间（不再跟指针）
+    check('松手: 播放头交还给视频时间（1.2/2.0 = 60%）',
+      String(headEl.style.left).indexOf('60.00%') >= 0)
+
+    check('抽帧: 拖动/松手不影响 clone（抽帧不随拖动 seek）', !!auxV && auxV.__seeks.length === 16)
+
+    // ---- 容器变宽（窗口 resize）：重设 backing + 用缓存重绘，不重新抽帧 ----
+    setDefaultRect({ width: 400, height: TAPE_H, left: 0, top: 0 })
+    fireWin('resize')
+    await sleep(30)
+    const cellW2 = cellEls.reduce((s, c) => s + Number(c.width || 0), 0)
+    check('resize: 重新按新宽度设置 backing（(400−gap)×dpr，容差 16）',
+      Math.abs(cellW2 - (400 - (16 - 1)) * DPR) <= 16)
+    check('resize: 用缓存的缩略图重绘（不重新抽帧：缓存命中次数不变）',
+      allDraws.filter((d) => !cellSet.has(d.canvas)).length === cacheDraws0)
+    check('resize: 呈现层多画了一轮（重绘而非重抽）',
+      allDraws.filter((d) => cellSet.has(d.canvas)).length > cellDraws0)
+    check('resize: clone 未被重新 seek（无重新抽帧）', !!auxV && auxV.__seeks.length === 16)
+    sc.destroy()
+    check('自适应: destroy 后 resize 监听已摘除', (winHandlers.resize || []).length === 0)
+  } finally {
+    global.document.createElement = restoreCreate
+    global.window.devicePixelRatio = prevDpr
+    setDefaultRect(null)
+  }
 }
 
 // 8.3 视频对比区：**节点内=轻预览**（只有分割线 + A/B 角标），

@@ -1,0 +1,117 @@
+{
+  "name": "video-compare",
+  "displayName": "视频对比",
+  "description": "两路视频 A/B 同步对比展示（纯展示节点，不做任何视频处理）：接收两个推理服务 VIDEO 对象 ID（video_a 左 / video_b 右），执行时把两侧视频都物化到 Studio 媒体缓存（kind=input_a/input_b，持久可读，避免推理服务对象驱逐后 404），右侧视频上报为结果预览帧；画布节点内嵌 A/B 叠加对比区——拖分割线、▶/⏸ 双联动、单帧步进、帧号显示、左侧胶片条主时钟。接线示例：修复链路里 video_a 接 load-video.video（原片），video_b 接 video-enhance / video-flashvsr.video（修复后）。纯展示无 server_op，仅本地执行（要读 Studio 侧宿主网络物化视频）。",
+  "version": "1.0.0",
+  "author": "flowx-team",
+  "tags": [
+    "video",
+    "inference",
+    "view"
+  ],
+  "icon": "🆚",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py"
+  ],
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "description": "推理服务地址，如 http://192.168.1.100:8100",
+      "required": true,
+      "source": {
+        "nodeRef": "inference-ensure",
+        "output": "service_url",
+        "description": "推荐由健康检查节点输出提供"
+      }
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "description": "Studio 宿主机侧（画布）可达的服务地址（视频物化/预览帧中转用），留空同 service_url",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "description": "服务端 INFERENCE_TOKEN 鉴权令牌，未启用鉴权时留空",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "video_a",
+      "type": "string",
+      "description": "「左侧 / A 侧」视频在推理服务的对象 ID（如接 load-video.video 原片）",
+      "required": true,
+      "source": {
+        "nodeRef": "load-video",
+        "output": "video",
+        "description": "加载视频节点输出的 VIDEO 对象 ID"
+      }
+    },
+    {
+      "name": "video_b",
+      "type": "string",
+      "description": "「右侧 / B 侧」视频在推理服务的对象 ID（如接 video-enhance / video-flashvsr 修复后的 video 输出）",
+      "required": true,
+      "source": {
+        "nodeRef": "video-enhance",
+        "output": "video",
+        "description": "修复/处理后节点的 VIDEO 对象 ID"
+      }
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "description": "服务端任务超时（秒）；本节点只做物化与预览上报，无长任务",
+      "required": false,
+      "default": 120
+    }
+  ],
+  "env": {
+    "SERVICE_URL": "{{ Param.service_url }}",
+    "SERVICE_URL_HOST": "{{ Param.service_url_host }}",
+    "SERVICE_TOKEN": "{{ Param.service_token }}",
+    "VIDEO_A": "{{ Param.video_a }}",
+    "VIDEO_B": "{{ Param.video_b }}",
+    "JOB_TIMEOUT": "{{ Param.job_timeout }}"
+  },
+  "outputs": [
+    {
+      "name": "video_a",
+      "type": "string",
+      "description": "左侧视频对象 ID（透传 video_a，供下游复用/排查）"
+    },
+    {
+      "name": "video_b",
+      "type": "string",
+      "description": "右侧视频对象 ID（透传 video_b，供下游复用/排查）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "mock": {
+    "enabled": true,
+    "entry": "mock.py"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 460,
+    "height": 560,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 300,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2"
+}

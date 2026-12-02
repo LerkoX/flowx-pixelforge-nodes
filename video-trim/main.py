@@ -31,6 +31,7 @@ def main():
         "fit": param("fit", "cover"),
         "align_frames": param("align_frames", "17n+5"),
         "min_frames": param("min_frames", 125, int),
+        "max_frames": param("max_frames", 0, int),
         "max_duration": param("max_duration", 15, float),
         "strip_audio": param("strip_audio", 0, int),
     }, emit_keys=["video", "fps", "num_frames", "width", "height"])

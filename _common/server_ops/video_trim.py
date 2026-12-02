@@ -2,8 +2,15 @@
 
 算子：
 - video.trim(video?, path?, start, end, fps, width, height, fit, align_frames,
-            min_frames, max_duration, strip_audio)
+            min_frames, max_frames, max_duration, strip_audio)
   → video（修整后的 VIDEO 对象）+ fps / num_frames / width / height
+
+`max_frames` 是**显存安全阀**（默认 0=不限）：帧数对齐到 17n+5 **之后**再压一道
+上限——若对齐结果 > max_frames，重新向下取 ≤ max_frames 的最大 17k+5（仍需 ≥
+min_frames 的有效下限，否则报「max_frames 与 min_frames 冲突」）。
+为什么需要：exec 2183 实测 124 帧@20fps 源按 fps=24 升采样后被对齐成 141 帧，
+480×832 / 24GB 卡上 H3 Gen 直接 OOM（同尺寸 124 帧可跑）——141 帧只要不进模型
+就没意义，宁可在喂前压回 124。3090/24GB 建议 max_frames=124（480×832 规模）。
 
 **为什么需要**（diffusers 源码实证，H3 / Viggle 生成对驱动视频有硬约束）：
 1. 帧数契约 17n+5（124=17×7+5 是 5s@24fps 的合法最小值；不足 5s 会被时长校验拒）；
@@ -19,7 +26,7 @@
 
 处理顺序（顺序本身是语义的一部分，勿调换）：
     帧窗裁剪 start/end → fps 归一 → max_duration 截断 → 比例适配 fit
-    → 帧数对齐 align_frames
+    → 帧数对齐 align_frames（含 max_frames 显存安全阀，截断后帧窗同步只保留前 N 帧）
 
 输入二选一：VIDEO 对象（落盘形态 {"path"} 走 ffmpeg 子进程解码；内存形态
 {"frames"} 直接用帧）或 path（服务端可读的 mp4 路径，脚本/调试用）。
@@ -31,14 +38,15 @@ audio=/sample_rate= 参数 mux 进 mp4。
 依赖纪律：**app.*（app.video / app.main …）一律函数内延迟 import**——插件模块在
 非服务端环境（本地单测、CI）被 import 时不会因缺 app 包炸掉；模块级只留标准库，
 PIL/numpy 也延迟到函数里（`_tools/test-video-trim.py` 因此零第三方依赖）。
-纯函数（fit_crop / fit_inner / plan_frames / align_17n5 / fit_steps）可离线单测。
+纯函数（fit_crop / fit_inner / plan_frames / align_17n5 / align_floor / align_cap /
+align_conflict / even_size / audio_slice_span）可离线单测。
 """
 
 # --- F1 族版本化（dev-plan §47）：算子身份 = 实现内容 ------------------------
 # 注册名统一改写为 "<基名>@<OP_VERSION>"（族内 register() 调用不用改），
 # OP_VERSION 由 nodes/_tools/sync-common.py 依本文件内容自动改写（幂等），禁止手改。
 # 改过实现的族 ⇒ 换名换文件 ⇒ 新旧版本在服务端并存、互不顶替（旧版顶不掉新版）。
-OP_VERSION = "d1c30267a61d"
+OP_VERSION = "eccb38167335"
 OP_FAMILY = "video_trim"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -132,33 +140,78 @@ def plan_frames(src_fps, dst_fps, n):
     return ([min(n - 1, int(round(i * ratio))) for i in range(m)], dst)
 
 
-def align_17n5(n, min_frames=DEFAULT_MIN_FRAMES):
-    """向下取最大的 17k+5 且不小于下限；不可达返回 None。
+def align_floor(min_frames=DEFAULT_MIN_FRAMES):
+    """min_frames 按 17k+5 序列**下取**后的有效下限（0=无下限）。
+
+    min_frames=125 ⇒ 124（125 不在序列）：这是「时长≥5s」与「帧数必须 17k+5」
+    唯一能共存的口径，124 是满足 5s 的首个合法帧数（17×7+5）。
+    """
+    mf = int(min_frames or 0)
+    if mf > FRAME_BASE:
+        return FRAME_BASE + FRAME_STEP * ((mf - FRAME_BASE) // FRAME_STEP)
+    return FRAME_BASE if mf > 0 else 0
+
+
+def align_cap(max_frames=0):
+    """max_frames 按 17k+5 序列**下取**后的有效上限（0=不限，小于基线时也归 0）。
+
+    例：max_frames=124 ⇒ 124；max_frames=130 ⇒ 124；max_frames=107 ⇒ 107；
+    max_frames=3 ⇒ 0（连 5 帧基线都不够 ⇒ 视作无法给出合法帧数，由调用方判冲突）。
+    """
+    cap = int(max_frames or 0)
+    if cap <= 0 or cap < FRAME_BASE:
+        return 0
+    return FRAME_BASE + FRAME_STEP * ((cap - FRAME_BASE) // FRAME_STEP)
+
+
+def align_conflict(min_frames=DEFAULT_MIN_FRAMES, max_frames=0):
+    """安全阀是否与下限冲突：max_frames 下取后落在 min_frames 有效下限之下。
+
+    只在给了 max_frames 时才可能冲突；max_frames=0（不限）恒为 False。
+    """
+    if int(max_frames or 0) <= 0:
+        return False
+    cap = align_cap(max_frames)
+    return cap <= 0 or cap < max(align_floor(min_frames), FRAME_BASE)
+
+
+def align_conflict_hint(min_frames, max_frames):
+    """参数自相矛盾时的人话提示（max_frames 太小 vs min_frames 下限）。"""
+    floor = max(align_floor(min_frames), FRAME_BASE)
+    cap = align_cap(max_frames)
+    return (f"max_frames 与 min_frames 冲突：max_frames={int(max_frames)} 按 17n+5 "
+            f"下取只剩 {cap} 帧，低于 min_frames={int(min_frames)} 的有效下限 "
+            f"{floor} 帧（=17×{((floor - FRAME_BASE) // FRAME_STEP)}+5）——"
+            f"请提高 max_frames（≥{floor}）或降低 min_frames")
+
+
+def align_17n5(n, min_frames=DEFAULT_MIN_FRAMES, max_frames=0):
+    """向下取最大的 17k+5 且不小于下限（不超过 max_frames 安全阀）；不可达 None。
 
     序列：…，90，107，124，141，…
     - 下限也**按同一条序列下取**（min_frames=125 ⇒ 有效下限 124）：这是
       「时长≥5s」与「帧数必须 17k+5」两条约束的唯一共存解——124 是满足 5s 的
       首个合法帧数（17×7+5），因此 124 帧被接受、107 帧被拒。
+    - `max_frames`（默认 0=不限）是**显存安全阀**：对齐结果若超过它，就重新向下取
+      ≤ max_frames 的最大 17k+5（再判一次下限）。141→124 正是 24GB 卡 OOM 的解法。
     - 输出恒 ≤ n（向下取），绝不补帧：补的帧在 H3 末段会产生网格噪声。
     """
     n = int(n or 0)
+    cap = align_cap(max_frames)
+    if cap > 0 and n > cap:
+        n = cap  # 安全阀先收窄候选范围：最大 17k+5 ≤ cap 由下面的下取给出
     if n < FRAME_BASE:
         return None
     best = FRAME_BASE + FRAME_STEP * ((n - FRAME_BASE) // FRAME_STEP)
     if best > n:  # 防御（整数运算不会走到，留作不变量断言）
         return None
-    floor = 0
-    mf = int(min_frames or 0)
-    if mf > FRAME_BASE:
-        floor = FRAME_BASE + FRAME_STEP * ((mf - FRAME_BASE) // FRAME_STEP)
-    elif mf > 0:
-        floor = FRAME_BASE
+    floor = align_floor(min_frames)
     return best if best >= floor else None
 
 
 def align_hint(n, min_frames=DEFAULT_MIN_FRAMES):
     """对齐失败时给人话提示（时长不足 5s / 至少要多少帧才合法）。"""
-    floor = align_17n5(max(int(min_frames or 0), FRAME_BASE), 0) or FRAME_BASE
+    floor = max(align_floor(min_frames), FRAME_BASE)
     return (f"帧数 {int(n)} 不足：H3/Viggle 要求 17n+5 且时长≥5s"
             f"（@24fps 至少 {floor} 帧 = 17×{((floor - FRAME_BASE) // FRAME_STEP)}+5，"
             f"约 {floor / 24.0:.2f}s）——请延长驱动视频或加 fps；"
@@ -476,13 +529,14 @@ def _load_source(video, path):
 def _op_video_trim(video=None, path="", start=0, end=0, fps=24.0,
                    width=480, height=832, fit="cover",
                    align_frames="17n+5", min_frames=DEFAULT_MIN_FRAMES,
-                   max_duration=15.0, strip_audio=0):
-    """驱动视频规格修整：帧窗 → fps → 时长 → 几何 → 17n+5 对齐 → 音轨。"""
+                   max_frames=0, max_duration=15.0, strip_audio=0):
+    """驱动视频规格修整：帧窗 → fps → 时长 → 几何 → 17n+5 对齐（含安全阀）→ 音轨。"""
     t0 = time.time()
     start = max(0, int(start or 0))
     end = int(end or 0)
     dst_fps = float(fps or 0)
     max_dur = float(max_duration or 0)
+    max_frm = max(0, int(max_frames or 0))
     align_mode = str(align_frames or "17n+5").strip().lower()
 
     frames, src_fps, (sw, sh), src_path, _total = _load_source(video, path)
@@ -542,17 +596,25 @@ def _op_video_trim(video=None, path="", start=0, end=0, fps=24.0,
         print(f"[video-trim] 未给目标尺寸（width={width} height={height}）"
               f"→ 保持源几何 {frames[0].size}", flush=True)
 
-    # 帧数对齐（H3 / Viggle 硬约束）
+    # 帧数对齐（H3 / Viggle 硬约束）+ 显存安全阀 max_frames
     if align_mode not in ("none", "off", "0"):
-        aligned = align_17n5(len(frames), min_frames)
+        aligned = align_17n5(len(frames), min_frames, max_frm)
         if aligned is None:
+            if align_conflict(min_frames, max_frm):
+                raise ValueError(f"video.trim: {align_conflict_hint(min_frames, max_frm)}")
             raise ValueError(f"video.trim: {align_hint(len(frames), min_frames)}")
         if aligned != len(frames):
-            print(f"[video-trim] 对齐 17n+5：{len(frames)} → {aligned} 帧",
+            valve = f"（max_frames={max_frm} 安全阀）" if max_frm else ""
+            print(f"[video-trim] 对齐 17n+5：{len(frames)} → {aligned} 帧{valve}",
                   flush=True)
         frames = frames[:aligned]
     else:
         print(f"[video-trim] align_frames=none（不校验 17n+5）", flush=True)
+        if max_frm and len(frames) > max_frm:
+            # 安全阀在 none 模式下退化为硬截断（无法再保证 17k+5，用户已自担）
+            print(f"[video-trim] max_frames={max_frm} 安全阀硬截断："
+                  f"{len(frames)} → {max_frm} 帧", flush=True)
+            frames = frames[:max_frm]
 
     out_fps_i = max(1, int(round(out_fps)))
     audio, sr = (None, None)
@@ -596,14 +658,16 @@ def register(registry):
         "video.trim",
         {"video": "VIDEO", "path": "STRING", "start": "INT", "end": "INT",
          "fps": "FLOAT", "width": "INT", "height": "INT", "fit": "STRING",
-         "align_frames": "STRING", "min_frames": "INT", "max_duration": "FLOAT",
-         "strip_audio": "INT"},
+         "align_frames": "STRING", "min_frames": "INT", "max_frames": "INT",
+         "max_duration": "FLOAT", "strip_audio": "INT"},
         {"video": "VIDEO", "fps": "INT", "num_frames": "INT",
          "width": "INT", "height": "INT"},
         description="驱动视频规格修整（H3 / Viggle 硬约束）：帧窗裁剪 start/end → "
                     "fps 归一（整数步长丢帧/复制）→ max_duration 截断 → 比例适配 "
                     "fit（cover=中心裁到精确 width×height，零黑边、几何对齐；"
                     "contain=等比+黑边；stretch=硬拉伸）→ 帧数对齐 17n+5"
-                    "（向下取，不足 min_frames 报「时长不足 5s」）→ 音轨按帧窗截取"
+                    "（向下取，不足 min_frames 报「时长不足 5s」）→ max_frames 显存安全阀"
+                    "（默认 0=不限；对齐结果 > max_frames 时重新下取 ≤ max_frames 的最大"
+                    " 17k+5，与 min_frames 冲突则报错；3090/24GB 建议 124）→ 音轨按帧窗截取"
                     "（strip_audio=1 丢弃，否则 32kHz 立体声 mux 进 mp4）。"
                     "VIDEO 对象或服务端 path 二选一")(_op_video_trim)

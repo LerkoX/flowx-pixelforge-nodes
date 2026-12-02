@@ -111,6 +111,13 @@
       "description": "时长下限（帧）。125 = 5s@24fps 的名义下限；按 17k+5 序列下取后有效下限是 124（17×7+5，H3 的合法最小值），所以 124 帧通过、107 帧报「时长不足 5s」"
     },
     {
+      "name": "max_frames",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "显存安全阀：0=不限；3090/24GB 建议 124（480×832 规模）。在 17n+5 对齐之后生效——若对齐结果超过 max_frames，重新向下取 ≤ max_frames 的最大 17k+5（低于 min_frames 有效下限则报「max_frames 与 min_frames 冲突」）。例：124 帧@20fps 源按 fps=24 升采样后对到 141 帧，设 124 可压回 124（141 帧在 24GB 卡上 H3 Gen 会 OOM）"
+    },
+    {
       "name": "max_duration",
       "type": "float",
       "required": false,
@@ -158,6 +165,7 @@
     "FIT": "{{ Param.fit }}",
     "ALIGN_FRAMES": "{{ Param.align_frames }}",
     "MIN_FRAMES": "{{ Param.min_frames }}",
+    "MAX_FRAMES": "{{ Param.max_frames }}",
     "MAX_DURATION": "{{ Param.max_duration }}",
     "STRIP_AUDIO": "{{ Param.strip_audio }}",
     "SERVICE_TOKEN": "{{ Param.service_token }}",

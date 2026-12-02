@@ -13,11 +13,14 @@
   · min_frames 也按同一序列**下取**（min_frames=125 ⇒ 有效下限 124）——
     这是「时长≥5s」与「帧数必须 17k+5」唯一能共存的口径：124 帧是满足 5s 的
     首个合法值，所以 124 通过、107 被拒（报「时长不足 5s」）。
+  · max_frames（默认 0=不限）是**显存安全阀**：17n+5 对齐之后再压一道，
+    141→124 正是 24GB 卡 H3 Gen OOM（exec 2183）的解法；与下限冲突则报错。
 
 用法：python3 _tools/test-video-trim.py [-v]
 退出码：0 全绿 / 1 有失败。
 """
 import importlib.util
+import inspect
 import pathlib
 import sys
 import unittest
@@ -77,6 +80,72 @@ class TestFrameContract(unittest.TestCase):
         hint = VT.align_hint(107, 125)
         self.assertIn("5s", hint)
         self.assertIn("124", hint)
+
+
+class TestMaxFramesValve(unittest.TestCase):
+    """max_frames 显存安全阀：17n+5 对齐之后再向下取 ≤ max_frames。
+
+    触发场景（真机 exec 2183）：124 帧@20fps 源按 fps=24 升采样复制帧 → 141 帧，
+    480×832 在 24GB 卡上 H3 Gen 直接 OOM（同尺寸 124 帧可跑）。
+    """
+
+    def test_caps_to_largest_17n5_below_max(self):
+        self.assertEqual(VT.align_17n5(141, 125, 124), 124)   # 主场景
+        self.assertEqual(VT.align_17n5(148, 125, 124), 124)
+        self.assertEqual(VT.align_17n5(124, 125, 124), 124)   # 恰好卡在阀上：不动
+        self.assertEqual(VT.align_17n5(365, 125, 124), 124)   # 15s 上限也能压回来
+        self.assertEqual(VT.align_17n5(200, 0, 107), 107)     # 阀按同一序列下取
+
+    def test_cap_above_n_is_noop(self):
+        self.assertEqual(VT.align_17n5(124, 125, 141), 124)
+        self.assertEqual(VT.align_17n5(124, 125, 0), 124)
+        self.assertEqual(VT.align_17n5(107, 0, 200), 107)
+
+    def test_conflict_with_min_frames(self):
+        # max_frames=107 下取后只剩 107，低于 min_frames=125 的有效下限 124 ⇒ 冲突
+        self.assertIsNone(VT.align_17n5(141, 125, 107))
+        self.assertTrue(VT.align_conflict(125, 107))
+        self.assertFalse(VT.align_conflict(125, 124))
+        hint = VT.align_conflict_hint(125, 107)
+        self.assertIn("max_frames 与 min_frames 冲突", hint)
+        self.assertIn("107", hint)
+        self.assertIn("124", hint)
+
+    def test_conflict_only_when_cap_given(self):
+        self.assertFalse(VT.align_conflict(125, 0))
+        self.assertFalse(VT.align_conflict(0, 124))
+        self.assertFalse(VT.align_conflict(0, 0))
+        # 阀小于 5 帧基线 ⇒ 无任何合法帧数可给 ⇒ 算冲突
+        self.assertTrue(VT.align_conflict(0, 3))
+
+    def test_cap_helper(self):
+        self.assertEqual(VT.align_cap(0), 0)
+        self.assertEqual(VT.align_cap(124), 124)
+        self.assertEqual(VT.align_cap(130), 124)
+        self.assertEqual(VT.align_cap(107), 107)
+        self.assertEqual(VT.align_cap(3), 0)      # 低于基线 ⇒ 视作不可用
+        self.assertEqual(VT.align_floor(125), 124)
+        self.assertEqual(VT.align_floor(0), 0)
+
+    def test_zero_max_frames_keeps_old_behavior(self):
+        for n in (0, 107, 124, 125, 141, 148, 366, 379):
+            for mf in (0, 125):
+                self.assertEqual(VT.align_17n5(n, mf, 0), VT.align_17n5(n, mf),
+                                 f"max_frames=0 必须与旧行为逐位一致（n={n}/{mf}）")
+
+    def test_invariants_sweep_with_cap(self):
+        for n in range(1, 500):
+            for cap in (0, 107, 124, 141):
+                a = VT.align_17n5(n, 0, cap)
+                if a is None:
+                    # 只能是「连基线都不够」或「阀 < 基线」（cap=107 时 n≥107 仍合法）
+                    self.assertTrue(n < 5 or (cap and cap < 5), f"n={n} cap={cap}")
+                    continue
+                self.assertLessEqual(a, n, "只准向下取")
+                self.assertEqual((a - 5) % 17, 0, f"{a} 不是 17k+5")
+                if cap:
+                    self.assertLessEqual(a, cap, f"{a} 超了安全阀 {cap}")
+                self.assertLess(min(n, cap or n) - a, 17, "必须是最大合法值")
 
 
 class TestFitCrop(unittest.TestCase):
@@ -206,6 +275,58 @@ class TestAudioSpan(unittest.TestCase):
     def test_unknown_src_fps_no_offset(self):
         off, _ = VT.audio_slice_span(124, 24, 24, 0)
         self.assertEqual(off, 0)
+
+
+class TestOperatorValve(unittest.TestCase):
+    """算子级穿透：max_frames 真的进到算子、截断后帧窗/音轨同步收缩。
+
+    用假帧（只需 `.size`）+ width=height=0 + strip_audio=1 ⇒ 不碰 PIL/numpy/ffmpeg，
+    仍能锁住「主算子传参 → 对齐 → ValueError 提示」这条链。
+    """
+
+    class _Frame:
+        def __init__(self, size=(480, 832)):
+            self.size = size
+
+    def _run(self, n, **kw):
+        args = dict(video={"frames": [self._Frame() for _ in range(n)],
+                           "fps": 24},
+                    start=0, end=0, fps=24, width=0, height=0, fit="cover",
+                    align_frames="17n+5", min_frames=125, max_frames=0,
+                    max_duration=0, strip_audio=1)
+        args.update(kw)
+        return VT._op_video_trim(**args)
+
+    def test_valve_truncates_frames(self):
+        self.assertEqual(self._run(141, max_frames=124)["num_frames"], 124)
+        self.assertEqual(self._run(148, max_frames=124)["num_frames"], 124)
+        self.assertEqual(self._run(124, max_frames=124)["num_frames"], 124)
+        # 帧窗（audio_slice_span / video 对象帧数）随截断一起收缩
+        out = self._run(141, max_frames=124)
+        self.assertEqual(len(out["video"]["frames"]), 124)
+
+    def test_no_valve_by_default(self):
+        self.assertEqual(self._run(141)["num_frames"], 141)
+        self.assertEqual(self._run(141, max_frames=0)["num_frames"], 141)
+        self.assertEqual(self._run(148)["num_frames"], 141)  # 旧行为：对齐到 141
+
+    def test_conflict_raises_with_hint(self):
+        with self.assertRaises(ValueError) as ctx:
+            self._run(141, min_frames=125, max_frames=107)
+        self.assertIn("max_frames 与 min_frames 冲突", str(ctx.exception))
+
+    def test_align_none_still_caps(self):
+        self.assertEqual(self._run(141, align_frames="none", max_frames=124)
+                         ["num_frames"], 124)
+        self.assertEqual(self._run(120, align_frames="none", max_frames=124)
+                         ["num_frames"], 120)
+
+    def test_declared_and_signature(self):
+        """声明端口 ↔ 函数签名必须同时有 max_frames（否则引擎会静默丢参）。"""
+        self.assertIn('"max_frames": "INT"', FAMILY.read_text())
+        param = inspect.signature(VT._op_video_trim).parameters.get("max_frames")
+        self.assertIsNotNone(param, "_op_video_trim 必须有 max_frames 形参")
+        self.assertEqual(param.default, 0)
 
 
 class TestImportDiscipline(unittest.TestCase):

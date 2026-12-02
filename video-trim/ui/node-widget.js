@@ -4064,6 +4064,7 @@ const WIDGET_SPEC = {
         { value: 'none', label: 'none（不校验）' },
       ], default: '17n+5' },
     { key: 'min_frames', label: '时长下限 min_frames（帧）', kind: 'slider', min: 0, max: 365, step: 1, default: 125, advanced: true },
+    { key: 'max_frames', label: '显存安全阀 max_frames（帧，0=不限；24GB 建议 124）', kind: 'number', default: 0 },
     { key: 'max_duration', label: '时长上限 max_duration（秒，0=不限）', kind: 'slider', min: 0, max: 30, step: 1, default: 15, advanced: true },
     { key: 'start', label: '起始帧 start（含）', kind: 'number', default: 0, advanced: true },
     { key: 'end', label: '结束帧 end（不含，0=到尾）', kind: 'number', default: 0, advanced: true },
@@ -4071,7 +4072,7 @@ const WIDGET_SPEC = {
     { key: 'job_timeout', label: 'job_timeout（秒）', kind: 'text', default: 1800, advanced: true },
     { key: 'service_token', label: 'service_token（可空）', kind: 'text', mono: true, advanced: true },
   ],
-  note: 'H3/Viggle 硬约束：帧数必须 17n+5（…107/124/141…，5~15s@24fps）、参考视频内部按自身宽高比重采样到 24fps——所以 width/height 必须与生成节点**完全一致**，fit 用 cover 中心裁（零黑边），否则人物被拉伸/漂移且不报错。典型用法：低清 480×832 生成 → 末端 FlashVSR ×2 超分，比直接 768 生成快得多。strip_audio=1 用于 Viggle 换人（参考视频不带音轨），H3 音频/口型链路保留 0。',
+  note: 'H3/Viggle 硬约束：帧数必须 17n+5（…107/124/141…，5~15s@24fps）、参考视频内部按自身宽高比重采样到 24fps——所以 width/height 必须与生成节点**完全一致**，fit 用 cover 中心裁（零黑边），否则人物被拉伸/漂移且不报错。典型用法：低清 480×832 生成 → 末端 FlashVSR ×2 超分，比直接 768 生成快得多。strip_audio=1 用于 Viggle 换人（参考视频不带音轨），H3 音频/口型链路保留 0。max_frames 是显存安全阀（在 17n+5 对齐之后生效）：124 帧@20fps 源按 fps=24 升采样会被对到 141 帧，480×832 在 24GB 卡上会 OOM——填 124 即可压回（0=不限）。',
 }
 
 export default createNodeWidget(WIDGET_SPEC)

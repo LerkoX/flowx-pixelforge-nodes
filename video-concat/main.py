@@ -43,11 +43,24 @@ def main():
             print(f"[concat] seg{i} video={vid} {len(data)} bytes", flush=True)
 
         n = len(srcs)
+        # 音轨探测：任一段无音轨则降级纯视频拼接（否则 acrossfade/concat
+        # 的 [i:a] 绑定直接炸——ref2va 参考链 Trim strip_audio=1 实测）
+        def _has_audio(p):
+            pr = subprocess.run(
+                ["ffprobe", "-v", "error", "-select_streams", "a:0",
+                 "-show_entries", "stream=codec_type", "-of", "csv=p=0", p],
+                capture_output=True, text=True, timeout=60)
+            return bool(pr.stdout.strip())
+
+        audio_ok = all(_has_audio(p) for p in srcs)
+        if not audio_ok:
+            print("[concat] 有段无音轨 → 纯视频拼接（跳过音频链）", flush=True)
+
         # 视频：concat 滤镜（重编码，段间参数归一）
         v_in = "".join(f"[{i}:v]" for i in range(n))
         vfilter = f"{v_in}concat=n={n}:v=1:a=0[vout]"
         # 音频：acrossfade 链（a0+a1 -> a01 +a2 -> a012 ...）
-        if xfade > 0:
+        if audio_ok and xfade > 0:
             parts, cur = [], "0:a"
             for i in range(1, n):
                 nxt = f"ax{i}"
@@ -56,10 +69,13 @@ def main():
             afilter = ";".join(parts)
             amap = f"[{cur}]"
         else:
-            a_in = "".join(f"[{i}:a]" for i in range(n))
-            afilter = f"{a_in}concat=n={n}:v=0:a=1[aout]"
-            amap = "[aout]"
-        fc = vfilter + ";" + afilter
+            afilter = None
+            amap = None
+            if audio_ok:
+                a_in = "".join(f"[{i}:a]" for i in range(n))
+                afilter = f"{a_in}concat=n={n}:v=0:a=1[aout]"
+                amap = "[aout]"
+        fc = vfilter if not afilter else vfilter + ";" + afilter
 
         os.makedirs(out_dir, exist_ok=True)
         out = os.path.join(
@@ -67,11 +83,12 @@ def main():
         cmd = (["ffmpeg", "-y"]
                + sum((["-i", p] for p in srcs), [])
                + ["-filter_complex", fc,
-                  "-map", "[vout]", "-map", amap,
-                  "-c:v", "libx264", "-preset", "fast", "-crf", "18",
-                  "-pix_fmt", "yuv420p",
-                  "-c:a", "aac", "-b:a", "128k",
-                  "-movflags", "+faststart", out])
+                  "-map", "[vout]"]
+               + (["-map", amap] if amap else [])
+               + ["-c:v", "libx264", "-preset", "fast", "-crf", "18",
+                  "-pix_fmt", "yuv420p"]
+               + (["-c:a", "aac", "-b:a", "128k"] if amap else [])
+               + ["-movflags", "+faststart", out])
         r = subprocess.run(cmd, capture_output=True, text=True,
                            timeout=1800)
         if r.returncode != 0:

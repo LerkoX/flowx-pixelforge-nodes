@@ -25,8 +25,17 @@ const WIDGET_SPEC = {
     { key: 'start', label: '起始帧 start（含）', kind: 'number', default: 0, advanced: true },
     { key: 'end', label: '结束帧 end（不含，0=到尾）', kind: 'number', default: 0, advanced: true },
     { key: 'strip_audio', label: '丢弃音轨（Viggle 换人建议开）', kind: 'toggle', default: 0 },
+    { key: 'tail_seconds', label: '尾部保留 tail_seconds（秒，0=关）', kind: 'number', default: 0 },
+    { key: 'tail_frames', label: '尾部保留 tail_frames（帧，与秒二选一）', kind: 'number', default: 0, advanced: true },
+    { key: 'sharp_search', label: '清晰度选点 sharp_search（末尾 N 帧选最清晰帧，0=关）', kind: 'number', default: 0 },
+    { key: 'cut_mode', label: '清晰帧截断 cut_mode', kind: 'select',
+      options: [
+        { value: 'aligned', label: 'aligned：video 保持 17n+5（references 用）' },
+        { value: 'to_sharp', label: 'to_sharp：video 截到清晰帧（拼接素材）' },
+      ], default: 'aligned' },
+    { key: 'color_ref', label: '色彩基准帧 color_ref（IMAGE ID，可选）', kind: 'text', mono: true, advanced: true },
     { key: 'job_timeout', label: 'job_timeout（秒）', kind: 'text', default: 1800, advanced: true },
     { key: 'service_token', label: 'service_token（可空）', kind: 'text', mono: true, advanced: true },
   ],
-  note: 'H3/Viggle 硬约束：帧数必须 17n+5（…107/124/141…，5~15s@24fps）、参考视频内部按自身宽高比重采样到 24fps——所以 width/height 必须与生成节点**完全一致**，fit 用 cover 中心裁（零黑边），否则人物被拉伸/漂移且不报错。典型用法：低清 480×832 生成 → 末端 FlashVSR ×2 超分，比直接 768 生成快得多。strip_audio=1 用于 Viggle 换人（参考视频不带音轨），H3 音频/口型链路保留 0。max_frames 是显存安全阀（在 17n+5 对齐之后生效）：124 帧@20fps 源按 fps=24 升采样会被对到 141 帧，480×832 在 24GB 卡上会 OOM——填 124 即可压回（0=不限）。',
+  note: 'H3/Viggle 硬约束：帧数必须 17n+5（…107/124/141…，5~15s@24fps）、参考视频内部按自身宽高比重采样到 24fps——所以 width/height 必须与生成节点**完全一致**，fit 用 cover 中心裁（零黑边），否则人物被拉伸/漂移且不报错。多轮接力：tail_seconds 从尾部裁一段（references 须≥5.2s），sharp_search 在末尾窗口选最清晰帧作衔接点（避开动态模糊尾帧），last_frame 输出接 gen.image 做严格续接；color_ref 对齐第一段基准帧色调，抑制接力色偏累积。strip_audio=1 用于 Viggle 换人。max_frames 是显存安全阀（24GB 建议 124）。',
 }

@@ -1,6 +1,6 @@
 {
   "name": "video-trim",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "displayName": "视频修整（H3 规格）",
   "description": "把任意驱动视频修整成 H3 / Viggle 可直接消费的规格（服务端算子 video.trim）：帧窗裁剪 start/end → fps 归一（整数步长丢帧/复制）→ max_duration 截断 → 比例适配 fit（cover=中心裁到精确 width×height，零黑边、与目标画布几何对齐；contain=等比+黑边；stretch=旧硬拉伸）→ 帧数对齐 17n+5（向下取，不足 min_frames 报「时长不足 5s」）→ 音轨按帧窗截取（strip_audio=1 丢弃，否则 32kHz 立体声随 mp4 一起 mux）。输出 video 对象 ID + fps/帧数/宽高。H3/Viggle 对驱动视频有硬约束：num_frames 必须 17n+5、时长 5~15s（@24fps 即 124~365 帧），参考视频内部按自身宽高比重采样到 24fps 并落画布——宽高比不一致会导致参考 latent 与生成 latent 几何错位（人物被拉伸/漂移且不报错），所以「预裁到精确宽高」是硬要求，不是可选项。",
   "category": "video",
@@ -132,6 +132,41 @@
       "description": "丢弃音轨（1=丢，0=保留）。Viggle-Animate 训练时参考视频不带音轨（ref_audio_t=0）→ 换人链路建议 1；H3 ref2va 音频参考/口型链路保留 0"
     },
     {
+      "name": "tail_seconds",
+      "type": "float",
+      "required": false,
+      "default": 0.0,
+      "description": "多轮接力：从尾部保留 N 秒（start 自动=总帧-尾长，与显式 start 取 max）。给了它 end 必须留空。注意 references 用途须 ≥5.2s（min_frames=125 约束），只要末帧可设 align_frames=none"
+    },
+    {
+      "name": "tail_frames",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "从尾部保留 N 帧（原始帧口径；与 tail_seconds 二选一，同给 >0 报错）"
+    },
+    {
+      "name": "sharp_search",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "清晰度选点：末尾该帧数窗口内按 Laplacian 方差选最清晰帧作为衔接起点（末帧常带动态模糊/肢体崩坏，直接当下一段首帧会把畸变带进去）。0=关（用末帧）。推荐 8~15"
+    },
+    {
+      "name": "cut_mode",
+      "type": "string",
+      "required": false,
+      "default": "aligned",
+      "description": "清晰帧对 video 输出的作用：aligned=video 保持 17n+5 完整对齐段（接 references 用）；to_sharp=video 截到清晰帧（成片拼接素材——上一段截到衔接点避免动作回跳，帧数不再是 17n+5）"
+    },
+    {
+      "name": "color_ref",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "可选：第一段基准帧 IMAGE 对象 ID（load-image 输出）。对 last_frame 做低频色彩迁移（out=blur(ref)+(src-blur(src))），抑制接力 3 段以上的对比度偏移/色偏累积。留空=不做色彩对齐"
+    },
+    {
       "name": "service_token",
       "type": "string",
       "required": false,
@@ -177,6 +212,16 @@
       "name": "video",
       "type": "string",
       "description": "修整后的 VIDEO 对象 ID（接 H3 TrLoad/Encode/Gen、Wan-Animate2 animate、FlashVSR 等）"
+    },
+    {
+      "name": "last_frame",
+      "type": "string",
+      "description": "衔接帧 IMAGE 对象 ID（对齐后帧序列的清晰衔接点；sharp_search=0 时即末帧）。接 minimax-h3-gen 的 image 参数做严格逐帧续接，或接 load 后续生成节点的首帧条件"
+    },
+    {
+      "name": "cut_index",
+      "type": "integer",
+      "description": "清晰帧在输出帧序列中的索引（成片拼接时上一段应截到该帧；sharp_search=0 时=num_frames-1）"
     },
     {
       "name": "fps",

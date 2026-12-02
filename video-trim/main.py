@@ -15,13 +15,26 @@
 典型接法：
   LoadVideo → video-trim(480×832 / fps=24 / cover / 17n+5) → H3 TrLoad/Encode/Gen
   （低清生成 → 末端 FlashVSR 超分 ×2，比直接 768 生成快得多）
+
+多轮接力（尾部模式，2026-11 社区生产实践固化）：
+  video-trim(tail_seconds=6, sharp_search=12)
+    ├─ video       → gen.references（ref2va 视频参考）或 video-concat
+    └─ last_frame  → gen.image（严格逐帧续接——衔接点=清晰帧，零重复零跳变）
+  - sharp_search：末尾 N 帧窗口选 Laplacian 方差最大帧作衔接点（末帧常带动态
+    模糊/肢体崩坏，直接当下一轮首帧会把畸变带进新一段）；
+  - cut_mode=to_sharp：video 截到清晰帧（成片拼接素材，上一段截到衔接点避免
+    动作回跳）；默认 aligned=video 保持 17n+5 对齐段（references 用）；
+  - color_ref：第一段基准帧 IMAGE——last_frame 做低频色彩迁移，抑制接力 3 段
+    以上的色偏累积（Video Frying）；
+  - tail 模式仍受 min_frames 约束（references 用途必须 ≥5s ⇒ tail_seconds≥5.2）；
+    只要末帧/拼接素材可设 align_frames=none 或 max_duration=0。
 """
 from executor_base import run_op
 from flowx_client import param, ref
 
 
 def main():
-    run_op("video.trim", {
+    url_inputs = {
         "video": ref(param("video")),
         "start": param("start", 0, int),
         "end": param("end", 0, int),
@@ -34,7 +47,20 @@ def main():
         "max_frames": param("max_frames", 0, int),
         "max_duration": param("max_duration", 15, float),
         "strip_audio": param("strip_audio", 0, int),
-    }, emit_keys=["video", "fps", "num_frames", "width", "height"])
+        # 多轮接力（尾部模式）：tail 二选一（都 >0 算子报错）、sharp 避开模糊尾帧
+        "tail_seconds": param("tail_seconds", 0.0, float),
+        "tail_frames": param("tail_frames", 0, int),
+        "sharp_search": param("sharp_search", 0, int),
+        "cut_mode": param("cut_mode", "aligned"),
+    }
+    # color_ref（可选 IMAGE）：空时不传 key，服务端用默认 None
+    cref = param("color_ref", "")
+    if cref.strip():
+        url_inputs["color_ref"] = ref(cref)
+
+    run_op("video.trim", url_inputs,
+           emit_keys=["video", "last_frame", "cut_index", "fps", "num_frames",
+                      "width", "height"])
 
 
 if __name__ == "__main__":

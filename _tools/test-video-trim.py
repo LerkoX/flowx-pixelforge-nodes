@@ -349,6 +349,88 @@ class TestImportDiscipline(unittest.TestCase):
         self.assertIn("_VersionedRegistry(registry, OP_VERSION)", src)
 
 
+class TestSharpAndColor(unittest.TestCase):
+    """多轮接力三件套：清晰度选点 / 色彩迁移 / 参数互斥。PIL/numpy 可用才跑。"""
+
+    def setUp(self):
+        try:
+            import numpy  # noqa: F401
+            from PIL import Image  # noqa: F401
+        except ImportError:
+            self.skipTest("PIL/numpy 不可用（零依赖环境）")
+
+    @staticmethod
+    def _frame(color, noise=0):
+        import numpy as np
+        from PIL import Image
+
+        arr = np.full((64, 64, 3), color, dtype=np.uint8)
+        if noise:
+            rng = np.random.default_rng(7)
+            arr = arr + rng.integers(-noise, noise + 1, arr.shape).astype(np.uint8)
+        return Image.fromarray(arr, "RGB")
+
+    def test_sharpness_prefers_texture_over_flat(self):
+        """带纹理/噪声的帧 Laplacian 方差显著高于平色帧，模糊帧显著偏低。"""
+        flat = VT.sharpness_score(self._frame(128))
+        textured = VT.sharpness_score(self._frame(128, noise=40))
+        self.assertGreater(textured, flat * 10,
+                           "纹理帧清晰度应远高于平色帧")
+
+    def test_pick_sharp_index_returns_tail_window_member(self):
+        frames = [self._frame(100), self._frame(128, noise=30),
+                  self._frame(128), self._frame(128)]
+        idx = VT.pick_sharp_index(frames, 3)   # 窗口=末尾 3 帧，第 2 帧最清晰
+        self.assertEqual(idx, 1)
+        self.assertEqual(VT.pick_sharp_index(frames, 99), 1)
+        self.assertEqual(VT.pick_sharp_index(frames, 1), 3)  # 窗口 1 = 末帧自身
+
+    def test_color_match_lowfreq_aligns_tone_keeps_detail(self):
+        """输出取 ref 的低频基调 + src 的细节：整体均值靠近 ref，方差保留。"""
+        import numpy as np
+
+        src = self._frame(200, noise=25)   # 亮色细节帧
+        ref = self._frame(80)              # 暗基准帧
+        out = np.asarray(VT.color_match_lowfreq(src, ref), dtype=np.float32)
+        self.assertAlmostEqual(float(out.mean()), 80.0, delta=15.0,
+                               msg="输出基调应靠近 ref（暗）")
+        arr_src = np.asarray(src, dtype=np.float32)
+        self.assertGreater(float(out.std()), float(arr_src.std()) * 0.5,
+                           msg="输出应保留 src 的细节方差")
+
+    def test_color_match_size_mismatch_resizes_ref(self):
+        from PIL import Image
+
+        src = self._frame(120)
+        ref = self._frame(60).resize((32, 16), Image.NEAREST)
+        out = VT.color_match_lowfreq(src, ref)
+        self.assertEqual(out.size, src.size)
+
+    def test_tail_param_mutual_exclusion(self):
+        """tail_seconds 与 tail_frames 同时给必须报错（防歧义）。"""
+        with self.assertRaises(ValueError):
+            VT._op_video_trim(video=None, path="", tail_seconds=3.0, tail_frames=10)
+
+    def test_tail_explicit_end_conflict(self):
+        with self.assertRaises(ValueError):
+            VT._op_video_trim(video=None, path="", tail_seconds=3.0, end=50)
+
+    def test_declared_ports_match_signature(self):
+        """声明端口 ↔ 函数签名必须同时有新参数（否则服务端静默丢参）。"""
+        src = FAMILY.read_text()
+        for port, sig in (("tail_seconds", "tail_seconds"),
+                          ("tail_frames", "tail_frames"),
+                          ("sharp_search", "sharp_search"),
+                          ("cut_mode", "cut_mode"),
+                          ("color_ref", "color_ref")):
+            self.assertIn(f'"{port}"', src)
+            self.assertIsNotNone(
+                inspect.signature(VT._op_video_trim).parameters.get(sig),
+                f"_op_video_trim 必须有 {sig} 形参")
+        self.assertIn('"last_frame": "IMAGE"', src)
+        self.assertIn('"cut_index": "INT"', src)
+
+
 if __name__ == "__main__":
     print(f"测试对象：{FAMILY}  (OP_VERSION={VT.OP_VERSION})")
     unittest.main(verbosity=2, argv=[sys.argv[0]] + sys.argv[1:])

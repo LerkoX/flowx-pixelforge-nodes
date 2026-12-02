@@ -2,8 +2,25 @@
 
 算子：
 - video.trim(video?, path?, start, end, fps, width, height, fit, align_frames,
-            min_frames, max_frames, max_duration, strip_audio)
+            min_frames, max_frames, max_duration, strip_audio,
+            tail_seconds, tail_frames, sharp_search, cut_mode, color_ref)
   → video（修整后的 VIDEO 对象）+ fps / num_frames / width / height
+  → last_frame（尾段末帧 IMAGE——多轮接力的「下一段起点」）+ cut_index（清晰帧索引）
+
+多轮接力（tail 模式，2026-11 社区生产实践固化）：
+- tail_seconds / tail_frames：从**尾部**保留一段（start 自动 = total - 尾长），
+  裁出的尾段可直接接 minimax-h3-gen 的 references（ref2va 视频参考）或做拼接素材；
+- sharp_search：末尾该帧数窗口内按 Laplacian 方差选**最清晰帧**作为衔接起点
+  （末帧常带动态模糊/肢体崩坏，直接当下一轮首帧会把畸变带进新一段）；
+- cut_mode：aligned=video 保持 17n+5 完整对齐段（references 用）；
+  to_sharp=video 截到清晰帧（成片拼接用——上一段截到衔接点，避免动作回跳）；
+- color_ref：第一段基准帧 IMAGE——对 last_frame 做低频色彩迁移
+  （out = blur(ref) + (src - blur(src))，取参考帧色调基调、保留本帧细节），
+  抑制接力 3 段以上的对比度偏移/色偏累积（Video Frying）。
+
+last_frame 语义（严格一致性）：取的是**对齐后帧序列**的衔接帧（sharp_search=0
+时即末帧），与 video 输出（to_sharp 模式下）末帧逐像素一致——gen 以它为首帧
+条件生成下一段，video-concat 拼接处零重复零跳变。
 
 `max_frames` 是**显存安全阀**（默认 0=不限）：帧数对齐到 17n+5 **之后**再压一道
 上限——若对齐结果 > max_frames，重新向下取 ≤ max_frames 的最大 17k+5（仍需 ≥
@@ -46,7 +63,7 @@ align_conflict / even_size / audio_slice_span）可离线单测。
 # 注册名统一改写为 "<基名>@<OP_VERSION>"（族内 register() 调用不用改），
 # OP_VERSION 由 nodes/_tools/sync-common.py 依本文件内容自动改写（幂等），禁止手改。
 # 改过实现的族 ⇒ 换名换文件 ⇒ 新旧版本在服务端并存、互不顶替（旧版顶不掉新版）。
-OP_VERSION = "eccb38167335"
+OP_VERSION = "273964ab3009"
 OP_FAMILY = "video_trim"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -225,6 +242,64 @@ def even_size(tw, th):
             max(2, th - th % 2) if th > 0 else 0)
 
 
+def sharpness_score(img):
+    """单帧清晰度 = Laplacian 方差（越大越清晰；动态模糊帧显著偏低）。
+
+    numpy 手写 3×3 Laplacian（零 cv2 依赖，离线可测）；先降采样到最长边 256
+    再算——清晰度是相对量，降采样不改变窗口内的相对排序，计算量 O(N)。
+    """
+    import numpy as np
+    from PIL import Image
+
+    g = img.convert("L")
+    w, h = g.size
+    scale = max(1.0, max(w, h) / 256.0)
+    if scale > 1.0:
+        g = g.resize((max(2, int(round(w / scale))),
+                      max(2, int(round(h / scale)))), Image.BILINEAR)
+    a = np.asarray(g, dtype=np.float32)
+    lap = (a[1:-1, :-2] + a[1:-1, 2:] + a[:-2, 1:-1] + a[2:, 1:-1]
+           - 4.0 * a[1:-1, 1:-1])
+    return float(lap.var())
+
+
+def pick_sharp_index(frames, window):
+    """末尾 window 帧窗口内选最清晰帧 → 绝对索引（并列取更靠前者，少回退）。"""
+    n = len(frames)
+    win = max(1, min(int(window or 0), n))
+    lo = n - win
+    best_i, best_s = n - 1, -1.0
+    for i in range(lo, n):
+        s = sharpness_score(frames[i])
+        if s > best_s:
+            best_s, best_i = s, i
+    return best_i
+
+
+def color_match_lowfreq(src, ref, lowpass_frac=0.25):
+    """低频色彩迁移（对齐参考帧色调基调，抑制多轮接力色偏累积）。
+
+    out = blur(ref) + (src - blur(src))：参考帧的大尺度色彩/亮度 + 本帧细节。
+    与 video_face.py 的 freq_sep 同构（那边取源帧基调+重绘细节，这边取基准帧
+    基调+尾帧细节）。ref 尺寸不同时缩放到 src（低频匹配不关心像素对齐）。
+    """
+    import numpy as np
+    from PIL import Image, ImageFilter
+
+    src = src.convert("RGB")
+    ref = ref.convert("RGB")
+    if ref.size != src.size:
+        ref = ref.resize(src.size, Image.LANCZOS)
+    rad = max(2.0, min(src.size) * float(lowpass_frac))
+    bl_s = np.asarray(src.filter(ImageFilter.GaussianBlur(radius=rad)),
+                      dtype=np.float32)
+    bl_r = np.asarray(ref.filter(ImageFilter.GaussianBlur(radius=rad)),
+                      dtype=np.float32)
+    arr = np.asarray(src, dtype=np.float32)
+    out = np.clip(bl_r + (arr - bl_s), 0, 255).astype(np.uint8)
+    return Image.fromarray(out, "RGB")
+
+
 def audio_slice_span(n_frames, fps, start_frame=0, src_fps=0.0, sr=AUDIO_SR):
     """音轨切片区间 (起始采样, 采样数)。
 
@@ -322,6 +397,36 @@ def _probe_ffprobe(path):
 
     fps = _rate(cols[2]) or _rate(cols[3] if len(cols) > 3 else "") or 24.0
     return (fps, w, h)
+
+
+def _count_frames(path):
+    """按实际解码计数总帧数（tail 模式需要它算 start = total - 尾长）。
+
+    ffprobe 的 nb_frames 元数据在部分 mp4 缺失/不准，故用 -count_frames 全解
+    计数（C 层无 pipe 传输开销，短片 <2s）；失败退 imageio 迭代计数。计数口径
+    与 _decode_window 的解码帧数一致（同文件同解码器）。
+    """
+    try:
+        probe = subprocess.run(
+            [_ffprobe(), "-v", "error", "-select_streams", "v:0",
+             "-count_frames", "-show_entries", "stream=nb_read_frames",
+             "-of", "csv=p=0", path],
+            capture_output=True, text=True, timeout=600)
+        n = int((probe.stdout or "").strip() or 0)
+        if n > 0:
+            return n
+    except (RuntimeError, OSError, ValueError) as e:
+        print(f"[video-trim] ffprobe 计数失败（{e}）→ 退回 imageio", flush=True)
+    import imageio.v2 as imageio
+
+    reader = imageio.get_reader(path)
+    n = 0
+    try:
+        for _ in reader:
+            n += 1
+    finally:
+        reader.close()
+    return n
 
 
 def _decode_window(path, start=0, need=0):
@@ -529,8 +634,11 @@ def _load_source(video, path):
 def _op_video_trim(video=None, path="", start=0, end=0, fps=24.0,
                    width=480, height=832, fit="cover",
                    align_frames="17n+5", min_frames=DEFAULT_MIN_FRAMES,
-                   max_frames=0, max_duration=15.0, strip_audio=0):
-    """驱动视频规格修整：帧窗 → fps → 时长 → 几何 → 17n+5 对齐（含安全阀）→ 音轨。"""
+                   max_frames=0, max_duration=15.0, strip_audio=0,
+                   tail_seconds=0.0, tail_frames=0, sharp_search=0,
+                   cut_mode="aligned", color_ref=None):
+    """驱动视频规格修整：帧窗（含尾部模式）→ fps → 时长 → 几何 → 17n+5 对齐
+    （含安全阀）→ 清晰度选点 → 音轨。"""
     t0 = time.time()
     start = max(0, int(start or 0))
     end = int(end or 0)
@@ -538,18 +646,54 @@ def _op_video_trim(video=None, path="", start=0, end=0, fps=24.0,
     max_dur = float(max_duration or 0)
     max_frm = max(0, int(max_frames or 0))
     align_mode = str(align_frames or "17n+5").strip().lower()
+    tail_sec = float(tail_seconds or 0)
+    tail_frm = int(tail_frames or 0)
+    sharp_n = max(0, int(sharp_search or 0))
+    cut_mode = str(cut_mode or "aligned").strip().lower()
+    if tail_sec > 0 and tail_frm > 0:
+        raise ValueError("video.trim: tail_seconds 与 tail_frames 二选一，别同时给")
+    use_tail = tail_sec > 0 or tail_frm > 0
+    if use_tail and end > 0:
+        raise ValueError("video.trim: tail 模式（从尾部裁）与显式 end 互斥——"
+                         "尾段恒到片尾，请去掉 end 或改用 start/end 帧窗模式")
+    if cut_mode not in ("aligned", "to_sharp"):
+        raise ValueError(f"video.trim: cut_mode 只认 aligned/to_sharp，got {cut_mode}")
+    if sharp_n > 0 and cut_mode == "to_sharp" and align_mode not in ("none", "off", "0"):
+        pass  # 合法：先对齐再截到清晰帧（帧数不再是 17n+5，文档已注明是拼接素材）
+    if color_ref is not None and not hasattr(color_ref, "convert"):
+        raise ValueError("video.trim: color_ref 需为 IMAGE 对象（PIL）")
 
     frames, src_fps, (sw, sh), src_path, _total = _load_source(video, path)
     win = max(0, end - start) if end > 0 else 0
     if end > 0 and win <= 0:
         raise ValueError(f"video.trim: 帧窗非法 end={end} <= start={start}")
 
+    # 尾部模式：start = total - 尾长（与显式 start 取 max =「不早于」约束）。
+    # 落盘路径必须先计数（ffprobe -count_frames，按实际解码计数）。
+    if use_tail:
+        if frames is not None:
+            total_n = len(frames)
+            src_fps_eff = src_fps
+        elif src_path:
+            total_n = _count_frames(src_path)
+            src_fps_eff = _probe(src_path)[0] if src_fps <= 0 else src_fps
+        else:
+            raise ValueError("video.trim: tail 模式需要 VIDEO 对象或 path")
+        tail_len = tail_frm if tail_frm > 0 else int(round(tail_sec * src_fps_eff))
+        tail_len = max(FRAME_BASE, tail_len)
+        start_tail = max(0, total_n - tail_len)
+        start = max(start, start_tail)
+        print(f"[video-trim] tail 模式：total={total_n} 尾长={tail_len} 帧 "
+              f"→ start={start}（衔接点预留）", flush=True)
+
     # 解码预算：给了 max_duration 就不必把整片读进内存（按目标 fps 估 + 一个
-    # 契约周期的余量，供后续向下对齐 17k+5 时用）
+    # 契约周期的余量，供后续向下对齐 17k+5 时用）；tail 模式按尾长估
     if frames is None:
         need = 0
         if max_dur > 0 and dst_fps > 0:
             need = int(round(max_dur * dst_fps)) + FRAME_STEP + 2
+        elif use_tail:
+            need = tail_len + FRAME_STEP + 2
         limit = min(need, win) if (need and win) else (need or win)
         frames, src_fps, (sw, sh), decoded = _decode_window(
             src_path, start, limit)
@@ -616,6 +760,26 @@ def _op_video_trim(video=None, path="", start=0, end=0, fps=24.0,
                   f"{len(frames)} → {max_frm} 帧", flush=True)
             frames = frames[:max_frm]
 
+    # 清晰度选点（多轮接力）：末尾 sharp_search 帧窗口内 Laplacian 方差最大者
+    # 为衔接起点。last_frame 取「选定帧」本身；to_sharp 时 video 也截到该帧
+    # （成片拼接素材——上一段截到衔接点，避免动作回跳/畸变带入下一轮）。
+    cut_index = len(frames) - 1
+    if sharp_n > 1 and len(frames) > 1:
+        cut_index = pick_sharp_index(frames, sharp_n)
+        print(f"[video-trim] sharp_search：末尾 {min(sharp_n, len(frames))} 帧 "
+              f"→ 最清晰帧 idx={cut_index}（Laplacian 方差 "
+              f"{sharpness_score(frames[cut_index]):.1f}，末帧 "
+              f"{sharpness_score(frames[-1]):.1f}）", flush=True)
+        if cut_mode == "to_sharp":
+            frames = frames[:cut_index + 1]
+            print(f"[video-trim] cut_mode=to_sharp：video 截到清晰帧 → "
+                  f"{len(frames)} 帧（拼接素材，帧数不再是 17n+5）", flush=True)
+    last_frame = frames[cut_index]
+    if color_ref is not None:
+        last_frame = color_match_lowfreq(last_frame, color_ref)
+        print(f"[video-trim] color_ref 低频色彩迁移：last_frame 色调已对齐基准帧",
+              flush=True)
+
     out_fps_i = max(1, int(round(out_fps)))
     audio, sr = (None, None)
     if not int(strip_audio or 0):
@@ -648,6 +812,8 @@ def _op_video_trim(video=None, path="", start=0, end=0, fps=24.0,
           f"{w_out}x{h_out} @ {out_fps_i}fps "
           f"（{len(frames) / float(out_fps_i):.2f}s）", flush=True)
     return {"video": _video_output(frames, out_fps_i, audio, sr),
+            "last_frame": last_frame,
+            "cut_index": int(cut_index),
             "fps": out_fps_i, "num_frames": len(frames),
             "width": w_out, "height": h_out}
 
@@ -659,15 +825,22 @@ def register(registry):
         {"video": "VIDEO", "path": "STRING", "start": "INT", "end": "INT",
          "fps": "FLOAT", "width": "INT", "height": "INT", "fit": "STRING",
          "align_frames": "STRING", "min_frames": "INT", "max_frames": "INT",
-         "max_duration": "FLOAT", "strip_audio": "INT"},
-        {"video": "VIDEO", "fps": "INT", "num_frames": "INT",
-         "width": "INT", "height": "INT"},
-        description="驱动视频规格修整（H3 / Viggle 硬约束）：帧窗裁剪 start/end → "
+         "max_duration": "FLOAT", "strip_audio": "INT",
+         "tail_seconds": "FLOAT", "tail_frames": "INT", "sharp_search": "INT",
+         "cut_mode": "STRING", "color_ref": "IMAGE"},
+        {"video": "VIDEO", "last_frame": "IMAGE", "cut_index": "INT",
+         "fps": "INT", "num_frames": "INT", "width": "INT", "height": "INT"},
+        description="驱动视频规格修整（H3 / Viggle 硬约束）：帧窗裁剪 start/end"
+                    "（或 tail_seconds/tail_frames 从尾部裁——多轮接力入口）→ "
                     "fps 归一（整数步长丢帧/复制）→ max_duration 截断 → 比例适配 "
                     "fit（cover=中心裁到精确 width×height，零黑边、几何对齐；"
                     "contain=等比+黑边；stretch=硬拉伸）→ 帧数对齐 17n+5"
                     "（向下取，不足 min_frames 报「时长不足 5s」）→ max_frames 显存安全阀"
-                    "（默认 0=不限；对齐结果 > max_frames 时重新下取 ≤ max_frames 的最大"
-                    " 17k+5，与 min_frames 冲突则报错；3090/24GB 建议 124）→ 音轨按帧窗截取"
-                    "（strip_audio=1 丢弃，否则 32kHz 立体声 mux 进 mp4）。"
+                    "（默认 0=不限；3090/24GB 建议 124）→ sharp_search 清晰度选点"
+                    "（末尾 N 帧窗口内 Laplacian 方差最大者为衔接起点，避开动态模糊"
+                    "尾帧）+ cut_mode（aligned=video 保持 17n+5 对齐段供 references；"
+                    "to_sharp=video 截到清晰帧供成片拼接）→ color_ref 低频色彩迁移"
+                    "（last_frame 色调对齐基准帧，抑制接力色偏累积）→ 音轨按帧窗截取"
+                    "。输出 video + last_frame（衔接帧 IMAGE，接 gen.image 做严格"
+                    "续接）+ cut_index（清晰帧索引，成片拼接时上一段截到该帧）。"
                     "VIDEO 对象或服务端 path 二选一")(_op_video_trim)

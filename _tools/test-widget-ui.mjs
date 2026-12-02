@@ -619,5 +619,285 @@ for (const node of paintNodes) {
 }
 if (!paintNodes.length) console.log('! 未发现声明 strokesRefKey 的 paint 节点（跳过第 7 节）')
 
+// ---------- 8. 视频胶片条（createVideoScrubber）与视频对比区（videoCompare）----------
+// 背景：视频预览长期只有原生 <video>（看不到帧号、无法按帧定位），且后续
+// video-compare 节点需要 A/B 叠加对比区。两条硬契约：
+//   a) DOM stub 环境（无 requestVideoFrameCallback / 无真 canvas）里**绝不抛异常**，
+//      必须静默退回原生 controls（降级路径可走）；
+//   b) 声明 videoCompare 后必须真渲染出分割线与控制行（物化优先/代理降级两条链）。
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const RealCreate = global.document.createElement
+function mountApi(node, spec, props) {
+  const el = mkEl('div')
+  const { createNodeWidget: create } = bundle(node)
+  const api = create(spec)(el, {
+    nodeId: 'T1', nodeRef: node, status: 'idle', inputs: [], outputs: {},
+    params: {}, paramSources: {}, execution: null, preview: null,
+    theme: 'dark', locale: 'zh', ...props,
+  })
+  return { el, api }
+}
+
+// 8.1 视频节点在 stub 环境下挂载/卸载不抛，且降级到原生 controls
+const vidNodes = Object.keys(defs).filter((d) => /mediaVideoParam|mediaVideoOutput/.test(defs[d]))
+check('至少有一个视频节点（mediaVideoParam/mediaVideoOutput）', vidNodes.length > 0)
+for (const node of vidNodes) {
+  const outKey = (defs[node].match(/mediaVideoOutput:\s*'([^']+)'/) || [])[1]
+  const parKey = (defs[node].match(/mediaVideoParam:\s*'([^']+)'/) || [])[1]
+  let mt = null
+  try {
+    mt = mountApi(node, bundleSpec(node).WIDGET_SPEC, {
+      status: 'success',
+      params: parKey ? { [parKey]: '~/flowx-input/clip.mp4' } : {},
+      outputs: outKey ? { [outKey]: '~/flowx-output/clip.mp4' } : {},
+      preview: { url: '/api/v1/media/file?path=~/flowx-output/clip.mp4', progress: 1 },
+    })
+  } catch (e) {
+    check(`${node}: 视频节点 stub 环境 mount 不抛异常`, false)
+    console.log('      ' + e.message)
+    continue
+  }
+  check(`${node}: 视频节点 stub 环境 mount 不抛异常`, !!mt)
+  const vids = findAllByTag(mt.el, 'video')
+  check(`${node}: 渲染出视频元素（${vids.length} 个）`, vids.length > 0)
+  // stub 无 requestVideoFrameCallback ⇒ 胶片条不上，原生 controls 必须留着
+  check(`${node}: 抽帧不可用时退回原生 controls（降级路径可走）`,
+    vids.every((v) => v.controls === true))
+  let umErr = ''
+  try { mt.api.unmount() } catch (e) { umErr = String(e) }
+  check(`${node}: unmount 不抛异常（胶片条/轮询清理）`, umErr === '')
+}
+
+// 8.1b load-video：本地视频单播放器 + 执行后去重 + 绑定参数解析
+if (defs['load-video']) {
+  const lvSpec = bundleSpec('load-video').WIDGET_SPEC
+  // 未执行：媒体区直接播本地文件（胶片条位置）
+  const pre = mountApi('load-video', lvSpec, {
+    status: 'idle', params: { video_path: '~/flowx-input/clip.mp4' },
+  })
+  const preSrc = findAllByTag(pre.el, 'video').filter((v) => String(v.src || '').length > 0)
+  check('load-video: 未执行时本地视频在媒体区播放（单播放器）',
+    preSrc.length === 1 && String(preSrc[0].src).includes('clip.mp4'))
+  check('load-video: 媒体区视频挂了数据集路径（抽帧后才有胶片条）',
+    String(preSrc[0].dataset.path) === '~/flowx-input/clip.mp4')
+  // 执行完成后预览区已播服务端对象（同一份字节）⇒ 媒体区不再叠一个播放器
+  const post = mountApi('load-video', lvSpec, {
+    status: 'success',
+    params: { video_path: '~/flowx-input/clip.mp4' },
+    preview: { url: '/videos/OBJ1', progress: 1 },
+  })
+  const postSrc = findAllByTag(post.el, 'video').filter((v) => String(v.src || '').length > 0)
+  check('load-video: 执行后同一视频不重复（预览区一个播放器）',
+    postSrc.length === 1 && String(postSrc[0].src).includes('/videos/OBJ1'))
+  check('load-video: 去重后仍显示本地路径说明',
+    findAllByTag(post.el, 'div').some((d) => /flowx-input\/clip\.mp4/.test(d._text)))
+  // 绑流水线参数（模板主流写法）→ 用 paramValue 出视频，不是占位提示
+  const bound = mountApi('load-video', lvSpec, {
+    status: 'idle',
+    params: { video_path: '{{ Param.src }}' },
+    paramSources: { video_path: { kind: 'workflow', paramName: 'src', paramValue: '~/flowx-input/from-param.mp4' } },
+  })
+  const boundSrc = findAllByTag(bound.el, 'video').filter((v) => String(v.src || '').length > 0)
+  check('load-video: 绑流水线参数时按 paramValue 播视频',
+    boundSrc.length === 1 && String(boundSrc[0].src).includes('from-param.mp4'))
+  check('load-video: 绑流水线参数时不误报「由绑定提供」占位',
+    !findAllByTag(bound.el, 'div').some((d) => /视频路径由绑定提供/.test(d._text)))
+}
+
+// 8.2 createVideoScrubber 直接测：降级入口 + 完整路径（假 video 真派发事件）
+const mkScrub = bundleSpec('load-video').createNodeWidget.createVideoScrubber
+check('暴露 createVideoScrubber 测试出口', typeof mkScrub === 'function')
+if (typeof mkScrub === 'function') {
+  const plain = RealCreate('video') // 无 requestVideoFrameCallback
+  check('createVideoScrubber: 缺 requestVideoFrameCallback → null（降级）',
+    mkScrub(plain, {}) === null)
+
+  // 假视频：src 赋值后异步派发 loadedmetadata，currentTime 赋值后异步派发 seeked
+  const makeFakeVideo = () => {
+    const v = RealCreate('video')
+    v.duration = 2.0
+    v.videoWidth = 320
+    v.videoHeight = 240
+    v.readyState = 4
+    v.muted = false
+    v.paused = true
+    let src = ''
+    let t = 0
+    Object.defineProperty(v, 'src', {
+      configurable: true,
+      get: () => src,
+      set: (val) => { src = String(val); setTimeout(() => fire(v, 'loadedmetadata'), 0) },
+    })
+    Object.defineProperty(v, 'currentTime', {
+      configurable: true,
+      get: () => t,
+      set: (val) => { t = Number(val) || 0; setTimeout(() => fire(v, 'seeked'), 0) },
+    })
+    Object.defineProperty(v, 'requestVideoFrameCallback', {
+      configurable: true, writable: true, value: () => 1,
+    })
+    Object.defineProperty(v, 'cancelVideoFrameCallback', {
+      configurable: true, writable: true, value: () => {},
+    })
+    return v
+  }
+
+  // canvas 计数：只看这 16 格有没有真画上缩略图
+  let drawn = 0
+  global.document.createElement = (tag) => {
+    const el2 = RealCreate(tag)
+    if (tag === 'canvas') {
+      el2.getContext = () => ({ drawImage() { drawn++ }, clearRect() {} })
+    } else if (tag === 'video') {
+      const fv = makeFakeVideo()
+      // 把 mkEl 上已有的内容挪到假 video 上（style/listener 等都要保留）
+      fv.style = el2.style
+      fv._h = el2._h
+      fv.append = el2.append
+      fv.addEventListener = el2.addEventListener
+      fv.removeEventListener = el2.removeEventListener
+      fv.removeAttribute = el2.removeAttribute
+      fv.remove = el2.remove
+      return fv
+    }
+    return el2
+  }
+  try {
+    const fv = global.document.createElement('video')
+    const seeks = []
+    fv.src = '/videos/FAKE'
+    const sc = mkScrub(fv, { fps: 25, onSeek: (t) => seeks.push(t) })
+    check('createVideoScrubber: 支持的环境返回控制区', !!sc && !!sc.el)
+    await sleep(150)
+    check('createVideoScrubber: 16 格缩略图全部画上', drawn === 16)
+    const labelEl = findAllByTag(sc.el, 'span').find((s) => /帧/.test(s._text))
+    check('createVideoScrubber: 帧号「第 N 帧 / 总帧数 · t 秒」',
+      !!labelEl && /^第 1 帧 \/ 50 帧 · 0\.00 秒$/.test(labelEl._text))
+    check('createVideoScrubber: 控制行有 ▶ 与静音开关',
+      !!findByText(sc.el, '▶') && !!findByText(sc.el, '🔊'))
+    // 点胶片条中点 → seek 到一半（duration 2.0 → 1.0s）且 onSeek 回传
+    const tape = findAllByTag(sc.el, 'div').find((d) => String(d.style.cursor) === 'ew-resize')
+    check('createVideoScrubber: 有胶片条（可拖拽）', !!tape)
+    if (tape) {
+      // stub 里 getBoundingClientRect 固定 {width:10,left:0} ⇒ clientX=5 即 50%
+      fire(tape, 'pointerdown', { clientX: 5, pointerId: 1, preventDefault() {}, stopPropagation() {} })
+      await sleep(20)
+      check('createVideoScrubber: 点按胶片条 seek 到对应时间',
+        Math.abs(Number(fv.currentTime) - 1.0) < 0.02)
+      check('createVideoScrubber: onSeek 回调收到秒值',
+        seeks.length > 0 && Math.abs(seeks[seeks.length - 1] - 1.0) < 0.02)
+      check('createVideoScrubber: 播放头随 seek 移动',
+        String(findAllByTag(sc.el, 'div').find((d) => String(d.style.width) === '2px').style.left)
+          .indexOf('50.00%') >= 0)
+    }
+    sc.destroy()
+    check('createVideoScrubber: destroy 摘掉 DOM', !sc.el.parent)
+  } finally {
+    global.document.createElement = RealCreate
+  }
+}
+
+// 8.3 视频对比区：声明 videoCompare 后渲染出分割线与控制行
+const vSpec = { icon: '🎬', title: '视频对比', fields: [], videoCompare: ['video_a', 'video_b'] }
+const vBase = {
+  status: 'success',
+  execution: { id: 7 },
+  outputs: { __inputs_resolved: '{"video_a":{"id":"VA"},"video_b":{"id":"VB"}}' },
+}
+const cmp = mountApi('load-video', vSpec, {
+  ...vBase,
+  media: {
+    input_a: '~/flowx-output/a.mp4',                       // 本机路径 → mediaUrl 包装
+    input_b: '/api/v1/media/file?path=~/flowx-output/b.mp4', // 已是同源 URL
+  },
+})
+const divs = findAllByTag(cmp.el, 'div').filter((d) => String(d.style.cursor) === 'ew-resize')
+check('videoCompare: 渲染出分割线', divs.length === 1)
+check('videoCompare: 分割线带 ⇄ 手柄', !!divs[0] && !!findByText(divs[0], '⇄'))
+check('videoCompare: 有 A/B 角标', !!findByText(cmp.el, 'A') && !!findByText(cmp.el, 'B'))
+check('videoCompare: 控制行有「▶ 播放」', !!findByText(cmp.el, '▶ 播放'))
+check('videoCompare: 控制行有单帧步进 ◀▶',
+  !!findByText(cmp.el, '◀ 帧') && !!findByText(cmp.el, '帧 ▶'))
+check('videoCompare: 帧号「f N / M」',
+  findAllByTag(cmp.el, 'span').some((s) => /^f \d+ \/ /.test(s._text)))
+{
+  const vs = findAllByTag(cmp.el, 'video')
+  const vsSrc = vs.filter((v) => String(v.src || '').length > 0)
+  check('videoCompare: 两个 video 都拿到了 src', vsSrc.length === 2)
+  check('videoCompare: 物化路径经 Studio 媒体端点',
+    vsSrc.some((v) => String(v.src).includes('/api/v1/media/file?') && String(v.src).includes('a.mp4')))
+  // 对比区自带控制行 ⇒ 不叠原生 controls（B 侧是底层叠加层）
+  check('videoCompare: 对比区不叠原生 controls（用自带控制行）',
+    vsSrc.every((v) => v.controls !== true))
+}
+// 交互：拖动分割线改 clip-path、点击控制行不抛
+{
+  const d0 = divs[0]
+  fire(d0, 'mousedown', stubEvent())
+  check('videoCompare: 分割线可按下拖动（不抛异常）', true)
+  let err = ''
+  try {
+    fire(findByText(cmp.el, '▶ 播放'), 'click')
+    fire(findByText(cmp.el, '◀ 帧'), 'click')
+    fire(findByText(cmp.el, '帧 ▶'), 'click')
+  } catch (e) { err = String(e) }
+  check('videoCompare: 播放/单帧步进点击不抛异常', err === '')
+  let umErr2 = ''
+  try { cmp.api.unmount() } catch (e) { umErr2 = String(e) }
+  check('videoCompare: unmount 不抛异常（同步轮询已清）', umErr2 === '')
+}
+// 代理降级：无物化产物时走节点级代理 GET /videos/{id}
+const cmp2 = mountApi('load-video', vSpec, { ...vBase, media: {} })
+{
+  const vs = findAllByTag(cmp2.el, 'video').map((v) => decodeURIComponent(String(v.src || '')))
+  check('videoCompare: 无物化产物时降级到节点代理 /videos/VA',
+    vs.some((s) => s.includes('service-proxy') && s.includes('/videos/VA')))
+  check('videoCompare: 无物化产物时降级到节点代理 /videos/VB',
+    vs.some((s) => s.includes('service-proxy') && s.includes('/videos/VB')))
+}
+// 两侧都拿不到（未物化 + 对象已驱逐）→ 不显示空壳分割线，给失败提示文案
+const hiddenUpTo = (node, root) => {
+  let p = node
+  for (let i = 0; p && i < 40; i++) {
+    if (String((p.style || {}).display) === 'none') return true
+    if (p === root) break
+    p = p.parent
+  }
+  return false
+}
+const cmp3 = mountApi('load-video', vSpec, {
+  status: 'success', execution: { id: 7 }, outputs: { __inputs_resolved: '{}' }, media: {},
+})
+{
+  const div3 = findAllByTag(cmp3.el, 'div').filter((d) => String(d.style.cursor) === 'ew-resize')
+  const vidSrcs = findAllByTag(cmp3.el, 'video').filter((v) => String(v.src || '').length > 0)
+  check('videoCompare: 两侧都拿不到时不显示对比区（无空壳分割线）',
+    vidSrcs.length === 0 && !!div3[0] && hiddenUpTo(div3[0], cmp3.el))
+}
+// 单侧缺失（A 缺失，B 有）：仍显示 + 提示 A 侧不可用
+const cmp4 = mountApi('load-video', vSpec, {
+  status: 'success', execution: { id: 7 },
+  outputs: { __inputs_resolved: '{"video_b":{"id":"VB"}}' },
+  media: { input_b: '~/flowx-output/b.mp4' },
+})
+{
+  const hintEl = findAllByTag(cmp4.el, 'div').find((d) => /A 侧（video_a）视频不可用/.test(d._text))
+  check('videoCompare: 单侧缺失给出失败提示文案', !!hintEl)
+  const div4 = findAllByTag(cmp4.el, 'div').filter((d) => String(d.style.cursor) === 'ew-resize')
+  const vsSrc4 = findAllByTag(cmp4.el, 'video').filter((v) => String(v.src || '').length > 0)
+  check('videoCompare: 单侧缺失时退化单视频（无分割线）',
+    vsSrc4.length === 1 && !!div4[0] && String(div4[0].style.display) === 'none')
+}
+// 未完成态（执行中）不显示对比区
+const cmp5 = mountApi('load-video', vSpec, {
+  status: 'running', execution: { id: 7 },
+  preview: { url: '/videos/X', progress: 0.4 }, media: { input_a: '~/a.mp4', input_b: '~/b.mp4' },
+})
+{
+  const anyVisible = findAllByTag(cmp5.el, 'div').some(
+    (d) => String(d.style.cursor) === 'ew-resize' && d.parent && String(d.parent.parent.style.display) === 'block')
+  check('videoCompare: 执行中（progress<1）不显示对比区', !anyVisible)
+}
+
 console.log(fails ? `\n✗ ${fails} 项失败` : '\n✓ widget UI 回归全部通过')
 process.exit(fails ? 1 : 0)

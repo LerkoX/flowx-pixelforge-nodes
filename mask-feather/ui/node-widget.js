@@ -64,10 +64,23 @@
  *   mediaImageParam  （可选）参数键名（如 'image_path'）：直读本地图片显示
  *                    （Studio 同源媒体端点 /api/v1/media/file，点击进可缩放 lightbox）；
  *                    绑定态（{{ }}）显示占位提示
+ *   mediaVideoParam  （可选）参数键名（如 'video_path'）：mediaImageParam 的视频版
+ *                    ——本地视频路径直接内嵌播放（同源媒体端点）+ 胶片条拖动控件
+ *                    + ⛶ 放大；绑定态显示占位提示
+ *   videoFps         （可选）fps 数：胶片条帧号用（缺省依次取 outputs.fps /
+ *                    requestVideoFrameCallback 估算 / 24 兜底）
+ *   videoCompare     （可选）[左输入键, 右输入键]（如 ['video_a','video_b']）：
+ *                    完成后显示 A/B 视频对比——两个 <video> 叠加（B 底层全显、
+ *                    A 侧 clip-path 裁左）+ 分割线拖动 + 角标 A/B + 控制行
+ *                    （▶/⏸ 双联动、◀▶ 单帧步进、f N / M）+ 左侧胶片条主时钟。
+ *                    原视频两条链同 compareInput：① 优先 props.media.input_a /
+ *                    .input_b（节点 FLOWX_MEDIA kind='input_a'/'input_b' 物化产物，
+ *                    持久）；② 降级 outputs.__inputs_resolved 对象 id 经节点级
+ *                    代理 GET /videos/{id}。契约细节见 docs/plans/video-widget-contract.md
  *   mediaImageOutput （可选）输出键名（如 'file_path'）：显示落盘结果图
  *                    （同上媒体端点 + lightbox）
  *   mediaVideoOutput （可选）输出键名（如 'file_path'）：内嵌 <video> 播放
- *                    落盘视频 + ⛶ 放大 lightbox（含全屏按钮）
+ *                    落盘视频 + 胶片条拖动控件 + ⛶ 放大 lightbox（含全屏按钮）
  *   paint         （可选）蒙版手绘：{ strokesKey, imageInput, imagePathKey?, strokesRefKey?,
  *                   strokesSubdir? }。
  *                   节点上显示底图+红罩缩略，点「✏️ 编辑蒙版」弹全屏编辑器
@@ -98,7 +111,7 @@
  *   note          （可选）输出说明行
  *
  * 布局顺序（固定，图像预览置顶）：状态行 → 过程/结果预览帧 → 前后对比 →
- *   蒙版手绘 → 本地图片/视频（含路径说明行）→ 参数控件 →
+ *   视频对比 → 蒙版手绘 → 本地图片/视频（含路径说明行）→ 参数控件 →
  *   输出。未启用的块 display:none 不占位。
  */
 
@@ -421,7 +434,393 @@ function buildVideoLightbox(src, caption, startTime, onClose) {
   document.body.appendChild(overlay)
   try { big.currentTime = startTime || 0 } catch (_) {}
   big.play().catch(() => {})
+  // 取舍（2026-11-27）：放大窗**不做**胶片条 scrubber——放大是以看片为主，原生
+  // controls 自带进度条/全屏/音量，交互一致且少一层 DOM；胶片条只做在节点内嵌
+  // 播放器上（prevVideo 完成态 / mediaVideo / 视频对比区 A 侧）。
   return { overlay, video: big }
+}
+
+// ---- 视频 URL 判定（/videos/ 直连 或 视频容器扩展名）----
+// 双判据的原因见下方 render 里 prevVideo 的注释：实时预览走 `/videos/{oid}`，
+// 刷新/切执行后预览被媒体清单恢复成 `/api/v1/media/file?path=...frame.mp4`。
+const VIDEO_EXT_RE = /\.(mp4|webm|mov|mkv|avi|m4v)(\?|&|#|$)/i
+const isVideoUrl = (u) => /\/videos\//.test(String(u || '')) || VIDEO_EXT_RE.test(String(u || ''))
+
+// 画布侧媒体值 → <video>/<img> 可用 src：Studio 媒体缓存的物化值可能是
+// 同源 URL（/api/v1/media/file?...），也可能是本机路径 ⇒ 后者经 mediaUrl 包装。
+const asMediaSrc = (v) => {
+  const s = String(v == null ? '' : v)
+  if (!s) return ''
+  if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return s // http(s):/blob:/data: 等绝对 URL
+  if (s.charAt(0) === '/' || s.indexOf('//') === 0) return s // 同源绝对/协议相对路径
+  return mediaUrl(s)
+}
+
+// fps 提示：spec.videoFps（或 spec.fps）与节点 outputs.fps 优先（视频节点普遍
+// emit fps/num_frames）；都拿不到时返回 0，由胶片条的 requestVideoFrameCallback
+// 估算，最后 24 兜底。
+function videoFpsHint(p, spec) {
+  const o = (p && p.outputs) || {}
+  const cands = [(spec && spec.videoFps), (spec && spec.fps), o.fps, o.num_fps]
+  for (const c of cands) {
+    if (c === undefined || c === null || c === '') continue
+    const n = Number(c)
+    if (isFinite(n) && n > 0 && n < 241) return n
+  }
+  return 0
+}
+
+// ---- 视频胶片条拖动控件（createVideoScrubber）----
+// 给一个已有 <video> 挂「16 格缩略胶片条 + 播放头竖线 + ▶/⏸・静音・帧号」控制区。
+// 设计取舍：
+//  · 缩略图由**隐藏副 <video>**（同 src、muted、preload=auto）按时间均匀 seek 后
+//    drawImage 到离屏 canvas 抽帧，再拼成胶片条——不动主视频的播放位置；
+//    同源 URL（/api/v1/... 代理或 /videos/ 直连）不会污染 canvas，无需 crossOrigin。
+//  · 拖动/点按胶片条即 seek（pointer capture）；快速拖动靠「seek 未完成时只记最新
+//    目标时间、seeked 后自动续上」合并请求（浏览器本身也会合并）。
+//  · 帧号「第 N 帧 / 总帧数 · t 秒」：fps 优先取调用方给的（spec/outputs），否则
+//    用 requestVideoFrameCallback 的 mediaTime 差中位数估算，最后 24 兜底。
+//  · **防御式降级（硬要求）**：requestVideoFrameCallback / canvas 2d / seek 事件
+//    任一不可用，或抽帧过程中出错 ⇒ 本控件自我移除并把 <video> 交回原生 controls
+//    （返回 null，调用方什么都不用做；DOM stub 测试环境也绝不抛异常中断渲染）。
+const SCRUB_CELLS = 16
+const SCRUB_CELL_W = 64
+const SCRUB_CELL_H = 36
+
+function createVideoScrubber(video, opts) {
+  const o = opts || {}
+  if (!video) return null
+  try {
+    // 三者缺一即降级：帧回调（时间精度 + fps 估计）、canvas 2d（缩略图）、
+    // seek 事件（抽帧时机与拖动合并）
+    if (typeof video.requestVideoFrameCallback !== 'function') return null
+    if (typeof video.addEventListener !== 'function') return null
+    const probe = document.createElement('canvas')
+    if (!probe || typeof probe.getContext !== 'function') return null
+    if (!probe.getContext('2d')) return null
+  } catch (_) { return null }
+
+  const showControls = o.showControls !== false
+  const fpsFixed = Number(o.fps) > 0 ? Number(o.fps) : 0
+  const onSeekCb = typeof o.onSeek === 'function' ? o.onSeek : null
+  const onDegradeCb = typeof o.onDegrade === 'function' ? o.onDegrade : null
+  let fps = fpsFixed // 0 = 尚未确定（估算中）
+  let destroyed = false
+  let degraded = false
+  let aux = null
+  let rafId = 0
+  let totalSec = 0
+  let pendingSeek = null
+  let seekBusy = false
+  const samples = []
+  let lastMediaTime = -1
+
+  const el = h('div', 'margin-top:3px')
+  const tape = h('div', [
+    'position:relative', 'display:flex', 'height:34px', 'gap:1px',
+    'border-radius:6px', 'overflow:hidden', 'background:' + NW.mediaBg,
+    'cursor:ew-resize', 'touch-action:none', 'user-select:none', '-webkit-user-select:none',
+  ].join(';'))
+  const cells = []
+  try {
+    for (let i = 0; i < SCRUB_CELLS; i++) {
+      const c = document.createElement('canvas')
+      c.width = SCRUB_CELL_W
+      c.height = SCRUB_CELL_H
+      c.style.cssText = 'flex:1 1 0;min-width:0;height:100%;display:block;background:rgba(255,255,255,0.05)'
+      cells.push(c)
+      tape.append(c)
+    }
+  } catch (_) { return null }
+  const head = h('div', 'position:absolute;top:0;bottom:0;left:0;width:2px;background:#22d3ee;box-shadow:0 0 6px rgba(34,211,238,0.9);pointer-events:none')
+  tape.append(head)
+  el.append(tape)
+
+  const playBtn = h('button', BTN_CSS, '▶')
+  playBtn.title = '播放 / 暂停'
+  const muteBtn = h('button', BTN_CSS, '🔊')
+  muteBtn.title = '静音开关'
+  const label = h('span', 'font-size:9px;color:var(--nw-text-faint, rgba(255,255,255,0.32));flex:1;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis')
+  const row = h('div', 'display:flex;align-items:center;gap:4px;margin-top:3px')
+  row.append(playBtn, muteBtn, label)
+  if (showControls) el.append(row)
+
+  const durationOf = () => {
+    const d = Number(video.duration)
+    if (isFinite(d) && d > 0) return d
+    return isFinite(totalSec) && totalSec > 0 ? totalSec : 0
+  }
+  const useFps = () => (fps > 0 ? fps : 24)
+  const frameInfo = () => {
+    const dur = durationOf()
+    const f = useFps()
+    const total = dur > 0 ? Math.max(1, Math.round(dur * f)) : 0
+    const t = Number(video.currentTime) || 0
+    const n = total > 0 ? Math.min(total, Math.floor(t * f) + 1) : 0
+    return { n, total, fps: f, t }
+  }
+  const syncHead = () => {
+    try {
+      const dur = durationOf()
+      const t = Number(video.currentTime) || 0
+      const pct = dur > 0 ? Math.min(100, Math.max(0, (t / dur) * 100)) : 0
+      head.style.left = 'calc(' + pct.toFixed(2) + '% - 1px)'
+      if (!showControls) return
+      const info = frameInfo()
+      if (info.total > 0) label.textContent = `第 ${info.n} 帧 / ${info.total} 帧 · ${info.t.toFixed(2)} 秒`
+      else if (dur > 0) label.textContent = `${info.t.toFixed(2)} 秒`
+      else label.textContent = '等待时长…'
+    } catch (_) {}
+  }
+
+  const setPlayLabel = () => {
+    try { playBtn.textContent = video.paused ? '▶' : '⏸' } catch (_) {}
+  }
+  playBtn.addEventListener('click', (e) => {
+    try { e.stopPropagation() } catch (_) {}
+    try {
+      if (video.paused) {
+        const pr = video.play()
+        if (pr && typeof pr.catch === 'function') pr.catch(() => {})
+      } else video.pause()
+    } catch (_) {}
+    setPlayLabel()
+  })
+  muteBtn.addEventListener('click', (e) => {
+    try { e.stopPropagation() } catch (_) {}
+    try {
+      video.muted = !video.muted
+      muteBtn.textContent = video.muted ? '🔇' : '🔊'
+    } catch (_) {}
+  })
+  try { muteBtn.textContent = video.muted ? '🔇' : '🔊' } catch (_) {}
+
+  // ---- 拖动/点按 seek（pointer capture；seek 未完成时只保留最新目标）----
+  const applySeek = () => {
+    if (seekBusy || pendingSeek === null) return
+    const t = pendingSeek
+    pendingSeek = null
+    seekBusy = true
+    try { video.currentTime = t } catch (_) { seekBusy = false; return }
+    syncHead()
+    if (onSeekCb) { try { onSeekCb(t) } catch (_) {} }
+  }
+  const onSeeked = () => {
+    seekBusy = false
+    syncHead()
+    applySeek()
+  }
+  video.addEventListener('seeked', onSeeked)
+  video.addEventListener('timeupdate', syncHead)
+  video.addEventListener('play', setPlayLabel)
+  video.addEventListener('pause', setPlayLabel)
+  video.addEventListener('ended', setPlayLabel)
+
+  const ratioAt = (e) => {
+    let rect = null
+    try { rect = tape.getBoundingClientRect() } catch (_) { rect = null }
+    if (!rect || !rect.width) return 0
+    const cx = (e && e.clientX !== undefined) ? e.clientX
+      : (e && e.touches && e.touches[0] ? e.touches[0].clientX : rect.left)
+    return Math.min(1, Math.max(0, (Number(cx) - rect.left) / rect.width))
+  }
+  const seekToRatio = (e) => {
+    const dur = durationOf()
+    if (!dur) return
+    pendingSeek = Math.min(dur, Math.max(0, ratioAt(e) * dur))
+    applySeek()
+  }
+  let dragging = false
+  tape.addEventListener('pointerdown', (e) => {
+    dragging = true
+    try { tape.setPointerCapture(e.pointerId) } catch (_) {}
+    try { e.preventDefault() } catch (_) {}
+    try { e.stopPropagation() } catch (_) {}
+    seekToRatio(e)
+  })
+  tape.addEventListener('pointermove', (e) => {
+    if (!dragging) return
+    try { e.preventDefault() } catch (_) {}
+    seekToRatio(e)
+  })
+  const endDrag = (e) => {
+    dragging = false
+    try { tape.releasePointerCapture(e.pointerId) } catch (_) {}
+  }
+  tape.addEventListener('pointerup', endDrag)
+  tape.addEventListener('pointercancel', endDrag)
+
+  // ---- fps 估算（mediaTime 差中位数；只在有帧回调时生效）----
+  const onFrame = (now, meta) => {
+    if (destroyed || degraded) return
+    try {
+      const mt = meta ? Number(meta.mediaTime) : NaN
+      if (isFinite(mt)) {
+        if (lastMediaTime >= 0 && mt > lastMediaTime) samples.push(mt - lastMediaTime)
+        lastMediaTime = mt
+        if (!fpsFixed && samples.length >= 5) {
+          const recent = samples.slice(-12).slice().sort((a, b) => a - b)
+          const med = recent[Math.floor(recent.length / 2)]
+          if (med > 0) {
+            const est = 1 / med
+            if (est > 1 && est < 241) fps = est
+          }
+        }
+      }
+    } catch (_) {}
+    syncHead()
+    try { rafId = video.requestVideoFrameCallback(onFrame) } catch (_) {}
+  }
+  try { rafId = video.requestVideoFrameCallback(onFrame) } catch (_) {}
+
+  // ---- 缩略图抽取：隐藏副 video 逐格 seek → drawImage ----
+  const waitLoaded = (v, ms) => new Promise((resolve) => {
+    const d0 = Number(v.duration)
+    if (Number(v.readyState) >= 1 && isFinite(d0) && d0 > 0) { resolve(true); return }
+    let settled = false
+    let timer = 0
+    const done = (ok) => {
+      if (settled) return
+      settled = true
+      try { v.removeEventListener('loadedmetadata', onLoad) } catch (_) {}
+      try { v.removeEventListener('error', onErr) } catch (_) {}
+      if (timer) { try { clearTimeout(timer) } catch (_) {} }
+      resolve(ok)
+    }
+    const onLoad = () => done(true)
+    const onErr = () => done(false)
+    try {
+      v.addEventListener('loadedmetadata', onLoad)
+      v.addEventListener('error', onErr)
+    } catch (_) { done(false); return }
+    timer = setTimeout(() => done(false), ms || 6000)
+  })
+  const seekAux = (v, t, ms) => new Promise((resolve) => {
+    let settled = false
+    let timer = 0
+    const done = (ok) => {
+      if (settled) return
+      settled = true
+      try { v.removeEventListener('seeked', onSeeked2) } catch (_) {}
+      try { v.removeEventListener('error', onErr2) } catch (_) {}
+      if (timer) { try { clearTimeout(timer) } catch (_) {} }
+      resolve(ok)
+    }
+    const onSeeked2 = () => done(true)
+    const onErr2 = () => done(false)
+    try {
+      v.addEventListener('seeked', onSeeked2)
+      v.addEventListener('error', onErr2)
+      v.currentTime = t
+    } catch (_) { done(false); return }
+    timer = setTimeout(() => done(false), ms || 2500)
+  })
+  const drawCell = (v, cell) => {
+    try {
+      const ctx = cell.getContext('2d')
+      if (!ctx || typeof ctx.drawImage !== 'function') return false
+      const sw = Number(v.videoWidth) || 0
+      const sh = Number(v.videoHeight) || 0
+      if (!sw || !sh) return false
+      const cw = cell.width || SCRUB_CELL_W
+      const ch = cell.height || SCRUB_CELL_H
+      const scale = Math.max(cw / sw, ch / sh)
+      const dw = sw * scale
+      const dh = sh * scale
+      try { ctx.clearRect(0, 0, cw, ch) } catch (_) {}
+      ctx.drawImage(v, (cw - dw) / 2, (ch - dh) / 2, dw, dh)
+      return true
+    } catch (_) { return false }
+  }
+
+  const destroy = () => {
+    destroyed = true
+    try {
+      if (rafId && typeof video.cancelVideoFrameCallback === 'function') video.cancelVideoFrameCallback(rafId)
+    } catch (_) {}
+    rafId = 0
+    try { video.removeEventListener('seeked', onSeeked) } catch (_) {}
+    try { video.removeEventListener('timeupdate', syncHead) } catch (_) {}
+    try { video.removeEventListener('play', setPlayLabel) } catch (_) {}
+    try { video.removeEventListener('pause', setPlayLabel) } catch (_) {}
+    try { video.removeEventListener('ended', setPlayLabel) } catch (_) {}
+    try { if (aux) { aux.removeAttribute('src'); if (aux.load) aux.load() } } catch (_) {}
+    aux = null
+    try { if (el.parent) el.remove() } catch (_) {}
+  }
+  // 降级：撤掉整个控件并把原生 controls 交回去（调用方/宿主不需要知道细节）
+  const degrade = () => {
+    if (degraded || destroyed) return null
+    degraded = true
+    destroy()
+    try { video.controls = true } catch (_) {}
+    if (onDegradeCb) { try { onDegradeCb() } catch (_) {} }
+    return null
+  }
+  const extract = async () => {
+    try {
+      const src = video.currentSrc || video.src
+      if (!src) return degrade()
+      aux = h('video', 'display:none')
+      aux.muted = true
+      aux.playsInline = true
+      aux.preload = 'auto'
+      aux.src = src
+      const ok = await waitLoaded(aux, 6000)
+      if (destroyed || degraded) return null
+      if (!ok) return degrade()
+      totalSec = Number(aux.duration)
+      if (!isFinite(totalSec) || totalSec <= 0) return degrade()
+      let fails = 0
+      for (let i = 0; i < cells.length; i++) {
+        if (destroyed || degraded) return null
+        // 末端留 0.5% 余量：某些容器最后一帧 seek 会落到 duration 之后
+        const t = ((i + 0.5) / cells.length) * totalSec * 0.995
+        const sok = await seekAux(aux, t, 2500)
+        if (destroyed || degraded) return null
+        if (!sok) { if (++fails >= 3) return degrade(); continue }
+        if (!drawCell(aux, cells[i])) return degrade()
+      }
+      syncHead()
+      return true
+    } catch (_) {
+      return degrade()
+    } finally {
+      try { if (aux) { aux.removeAttribute('src'); if (aux.load) aux.load() } } catch (_) {}
+      aux = null
+    }
+  }
+  extract()
+
+  return {
+    el,
+    destroy,
+    sync: syncHead,
+    seek: (t) => { pendingSeek = Math.max(0, Number(t) || 0); applySeek() },
+    getFps: () => fps,
+    frameInfo: () => frameInfo(),
+    degraded: () => degraded,
+  }
+}
+
+// attachScrubber：给 <video> 挂胶片条（失败就把原生 controls 交回去并返回 null）
+function attachScrubber(video, host, opts) {
+  if (!video || !host) return null
+  let sc = null
+  try { sc = createVideoScrubber(video, opts) } catch (_) { sc = null }
+  if (!sc || !sc.el) {
+    try { video.controls = true } catch (_) {}
+    return null
+  }
+  try {
+    host.textContent = ''
+    host.append(sc.el)
+    video.controls = false
+  } catch (_) {
+    try { video.controls = true } catch (_) {}
+    return null
+  }
+  return sc
 }
 
 function createNodeWidget(spec) {
@@ -445,6 +844,9 @@ function createNodeWidget(spec) {
 
     let cur = props
     const refreshers = []
+    // teardowns：卸载时要撤的定时器/控件（视频对比区的同步轮询、胶片条等）。
+    // 不能只靠 el.textContent = '前清空 DOM：interval 与事件监听会泄漏。
+    const teardowns = []
     const editable = () => typeof cur.onParamsChange === 'function'
     const setParam = (key, value) => {
       if (!editable()) return
@@ -663,7 +1065,7 @@ function createNodeWidget(spec) {
     // 上传经 Studio 媒体端点落盘到 FlowX 机器的 ~/flowx-input/uploads/，拿回本机
     // 路径写回参数（执行器就在本机 ⇒ 加载类节点直接读盘）。处理类节点（吃上游
     // 对象 ID）不声明 kind:'file'，界面上不会出现任何上传入口。
-    const VIDEO_EXT_RE = /\.(mp4|webm|mov|mkv|avi)$/i
+    // 视频扩展名判据统一用模块级 VIDEO_EXT_RE（与 isVideoUrl 同源，含 m4v）
     const fileControl = (f) => {
       const raw = (cur.params || {})[f.key]
       const psrc = (cur.paramSources || {})[f.key] || {}
@@ -1738,6 +2140,18 @@ function createNodeWidget(spec) {
     prevVideo.loop = true
     prevVideo.muted = false
     prevVideo.preload = 'auto'
+    // 胶片条拖动控件宿主（createVideoScrubber）：只在**完成态**插入（见 render）。
+    // 执行过程中的视频还在写盘，此时抽帧只会得到半截/黑帧 ⇒ 保留原生 controls。
+    const prevScrubHost = h('div', '')
+    let prevScrub = null
+    let prevScrubFor = ''
+    const dropPrevScrub = () => {
+      if (prevScrub) { try { prevScrub.destroy() } catch (_) {} }
+      prevScrub = null
+      prevScrubFor = ''
+      try { prevScrubHost.textContent = '' } catch (_) {}
+      try { prevVideo.controls = true } catch (_) {}
+    }
     let overlay = null
     prevImg.addEventListener('click', () => {
       if (!prevImg.src || overlay) return
@@ -1814,7 +2228,7 @@ function createNodeWidget(spec) {
       }
     })
     prevRow.append(prevInfo, stopBtn)
-    prevWrap.append(prevImg, prevVideo, progOuter, prevRow)
+    prevWrap.append(prevImg, prevVideo, prevScrubHost, progOuter, prevRow)
 
     // ---- 前后对比区（compareInput）：输入图 vs 结果帧，拖拽分割线 ----
     const cmpWrap = h('div', 'display:none;margin-bottom:6px')
@@ -1914,6 +2328,291 @@ function createNodeWidget(spec) {
           syncHint()
           beforeImg.src = beforeUrl
         }
+      })
+    }
+
+    // ---- 视频对比区（spec.videoCompare）：A/B 双视频叠加 + 分割线 + 同步控制 ----
+    // 用法：videoCompare: ['video_a', 'video_b']（左=A 侧输入键, 右=B 侧输入键）。
+    // 数据源链路与 compareInput 完全同构（节点包按同一契约 emit，见
+    // docs/plans/video-widget-contract.md）：
+    //   ① 优先 cur.media['input_a'] / cur.media['input_b']——节点执行时经
+    //      FLOWX_MEDIA{kind:'input_a'|'input_b'} 物化到 Studio 媒体缓存的输入视频
+    //      （推理服务对象是内存态，GC/重启/TTL 后必 404；物化产物才持久可读）；
+    //   ② 降级：outputs.__inputs_resolved 解析对象 id，经节点级通用代理
+    //      GET /videos/{id} 实时拉取。
+    // 显示判据同 compareInput：cur.execution 存在且预览已完成（progress>=1）；
+    // 无 preview url 时按 status==='success' 算完成（video-compare 这类纯对比节点
+    // 没有视频输出，不能要求 preview 存在）。
+    // 同步语义：左侧（A）是主时钟——它挂任务①的胶片条，onSeek 顺手把 B 拉齐；
+    // 播放中 A 的 timeupdate/200ms 轮询发现两侧差 >0.05s 就校正 B。
+    const vcmpWrap = h('div', 'display:none;margin-bottom:6px')
+    if (Array.isArray(spec.videoCompare) && spec.videoCompare.length >= 2) {
+      const vKeyA = String(spec.videoCompare[0] || '')
+      const vKeyB = String(spec.videoCompare[1] || '')
+      const boxV = h('div', 'position:relative;width:100%;border-radius:8px;overflow:hidden;background:' + NW.mediaBg + ';user-select:none;touch-action:none')
+      // B 侧在底层（流内元素，决定盒子高度）；A 侧绝对定位铺满 + clip-path 裁左半
+      const vidB = h('video', 'width:100%;display:block;pointer-events:none;background:#000')
+      vidB.muted = true
+      vidB.loop = true
+      vidB.playsInline = true
+      vidB.preload = 'auto'
+      const vidA = h('video', 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;background:#000')
+      vidA.muted = true
+      vidA.loop = true
+      vidA.playsInline = true
+      vidA.preload = 'auto'
+      // 对比区自带控制行（▶/⏸ 双联动 + 单帧步进），不叠原生 controls：B 侧是底层
+      // 叠加层，A 侧胶片条不可用时也靠控制行操作（原生 controls 会双重 UI）。
+      vidA.controls = false
+      vidB.controls = false
+      const divider = h('div', 'position:absolute;top:0;bottom:0;width:2px;background:#22d3ee;cursor:ew-resize;box-shadow:0 0 6px rgba(34,211,238,0.8)')
+      const knob = h('div', 'position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:18px;height:18px;border-radius:50%;background:#22d3ee;color:#0b1220;font-size:10px;display:flex;align-items:center;justify-content:center;pointer-events:none', '⇄')
+      divider.append(knob)
+      const tagA = h('span', 'position:absolute;left:4px;top:4px;font-size:9px;background:var(--nw-media-bg, rgba(0,0,0,0.55));border-radius:4px;padding:1px 5px;color:' + NW.text + ';pointer-events:none', 'A')
+      const tagB = h('span', 'position:absolute;right:4px;top:4px;font-size:9px;background:var(--nw-media-bg, rgba(0,0,0,0.55));border-radius:4px;padding:1px 5px;color:' + NW.text + ';pointer-events:none', 'B')
+      boxV.append(vidB, vidA, divider, tagA, tagB)
+      // 控制行：▶/⏸ 双联动、◀▶ 单帧步进、f N / M 帧号
+      const vCtl = h('div', 'display:flex;align-items:center;gap:4px;margin-top:3px')
+      const vPlay = h('button', BTN_CSS, '▶ 播放')
+      vPlay.title = '两侧同步播放 / 暂停'
+      const vPrev = h('button', BTN_CSS, '◀ 帧')
+      vPrev.title = '上一帧（按估得 fps 步进）'
+      const vNext = h('button', BTN_CSS, '帧 ▶')
+      vNext.title = '下一帧（按估得 fps 步进）'
+      const vFrame = h('span', 'font-size:9px;color:var(--nw-text-faint, rgba(255,255,255,0.32));flex:1;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis', 'f ? / ?')
+      vCtl.append(vPlay, vPrev, vNext, vFrame)
+      // 左侧（A）胶片条：主时钟
+      const vScrubHost = h('div', '')
+      const vHint = h('div', 'font-size:9px;color:var(--nw-text-faint, rgba(255,255,255,0.35));margin-top:2px')
+      vcmpWrap.append(boxV, vScrubHost, vCtl, vHint)
+
+      let dual = true
+      let vRatio = 0.5
+      const applyVRatio = () => {
+        if (!dual) { try { vidA.style.clipPath = 'none' } catch (_) {}; return }
+        vidA.style.clipPath = `inset(0 ${(100 - vRatio * 100).toFixed(2)}% 0 0)`
+        divider.style.left = `calc(${(vRatio * 100).toFixed(2)}% - 1px)`
+      }
+      applyVRatio()
+      let vDragging = false
+      const vMove = (e) => {
+        let rect = null
+        try { rect = boxV.getBoundingClientRect() } catch (_) { rect = null }
+        if (!rect || !rect.width) return
+        const cx = (e.touches && e.touches[0]) ? e.touches[0].clientX : e.clientX
+        vRatio = Math.min(0.98, Math.max(0.02, (Number(cx) - rect.left) / rect.width))
+        applyVRatio()
+      }
+      divider.addEventListener('mousedown', (e) => { vDragging = true; e.preventDefault(); e.stopPropagation() })
+      divider.addEventListener('touchstart', (e) => { vDragging = true; e.preventDefault(); e.stopPropagation() }, { passive: false })
+      window.addEventListener('mousemove', (e) => { if (vDragging) vMove(e) })
+      window.addEventListener('mouseup', () => { vDragging = false })
+      window.addEventListener('touchmove', (e) => { if (vDragging) vMove(e) }, { passive: false })
+      window.addEventListener('touchend', () => { vDragging = false })
+
+      let vScrub = null
+      let srcA = ''
+      let srcB = ''
+      let missA = false
+      let missB = false
+      let errA = false
+      let errB = false
+      let tickTimer = null
+
+      // fps：胶片条估得优先 → spec/outputs.fps → num_frames/时长 → 24
+      const fpsNow = () => {
+        const fromScrub = vScrub && typeof vScrub.getFps === 'function' ? Number(vScrub.getFps()) : 0
+        if (fromScrub > 0) return fromScrub
+        const hintFps = videoFpsHint(cur, spec)
+        if (hintFps > 0) return hintFps
+        const o2 = cur.outputs || {}
+        const nf = Number(o2.num_frames || o2.num_fields)
+        const dur = Number(vidA.duration)
+        if (isFinite(nf) && nf > 0 && isFinite(dur) && dur > 0) return nf / dur
+        return 24
+      }
+      const updateFrame = () => {
+        try {
+          const f = Math.max(1, fpsNow())
+          const dur = Number(vidA.duration)
+          const total = isFinite(dur) && dur > 0 ? Math.max(1, Math.round(dur * f)) : 0
+          const t = Number(vidA.currentTime) || 0
+          vFrame.textContent = total > 0
+            ? `f ${Math.min(total, Math.floor(t * f) + 1)} / ${total}`
+            : `f ${Math.floor(t * f) + 1} / ?`
+        } catch (_) { vFrame.textContent = 'f ? / ?' }
+      }
+      const syncB = (hard) => {
+        try {
+          const dur = Number(vidB.duration)
+          const t = Number(vidA.currentTime) || 0
+          if (!hard && Math.abs((Number(vidB.currentTime) || 0) - t) <= 0.05) return
+          vidB.currentTime = (isFinite(dur) && dur > 0) ? Math.min(t, Math.max(0, dur - 0.001)) : t
+        } catch (_) {}
+      }
+      const startTick = () => {
+        if (tickTimer) return
+        try { tickTimer = setInterval(() => { syncB(false); updateFrame() }, 200) } catch (_) { tickTimer = null }
+      }
+      const stopTick = () => {
+        if (!tickTimer) return
+        try { clearInterval(tickTimer) } catch (_) {}
+        tickTimer = null
+      }
+      const setPlayLabel = () => {
+        try { vPlay.textContent = vidA.paused ? '▶ 播放' : '⏸ 暂停' } catch (_) {}
+      }
+      vPlay.addEventListener('click', (e) => {
+        try { e.stopPropagation() } catch (_) {}
+        try {
+          if (vidA.paused) {
+            syncB(true)
+            const pa = vidA.play(); if (pa && pa.catch) pa.catch(() => {})
+            const pb = vidB.play(); if (pb && pb.catch) pb.catch(() => {})
+          } else {
+            vidA.pause()
+            vidB.pause()
+          }
+        } catch (_) {}
+        setPlayLabel()
+      })
+      const vStep = (dir) => {
+        try {
+          const f = Math.max(1, fpsNow())
+          const dur = Number(vidA.duration)
+          try { vidA.pause() } catch (_) {}
+          try { vidB.pause() } catch (_) {}
+          let t = Math.max(0, (Number(vidA.currentTime) || 0) + dir / f)
+          if (isFinite(dur) && dur > 0) t = Math.min(t, Math.max(0, dur - 1 / f))
+          vidA.currentTime = t
+          syncB(true)
+          updateFrame()
+        } catch (_) {}
+        setPlayLabel()
+      }
+      vPrev.addEventListener('click', (e) => { try { e.stopPropagation() } catch (_) {}; vStep(-1) })
+      vNext.addEventListener('click', (e) => { try { e.stopPropagation() } catch (_) {}; vStep(1) })
+      vidA.addEventListener('play', () => {
+        startTick()
+        setPlayLabel()
+        try { const pb = vidB.play(); if (pb && pb.catch) pb.catch(() => {}) } catch (_) {}
+      })
+      vidA.addEventListener('pause', () => {
+        stopTick()
+        setPlayLabel()
+        try { vidB.pause() } catch (_) {}
+      })
+      vidA.addEventListener('seeked', () => { syncB(true); updateFrame() })
+      vidA.addEventListener('timeupdate', () => { syncB(false); updateFrame() })
+      vidA.addEventListener('loadedmetadata', updateFrame)
+      vidB.addEventListener('loadedmetadata', () => { syncB(true) })
+      vidA.addEventListener('error', () => { errA = true; vSyncHint() })
+      vidB.addEventListener('error', () => { errB = true; vSyncHint() })
+
+      const vSyncHint = () => {
+        const bad = []
+        if (missA || errA) bad.push(`A 侧（${vKeyA}）视频不可用：未物化且推理服务对象已驱逐`)
+        if (missB || errB) bad.push(`B 侧（${vKeyB}）视频不可用：未物化且推理服务对象已驱逐`)
+        vHint.textContent = bad.length
+          ? bad.join('；')
+          : '拖动分割线对比 A / B（左侧胶片条为播放主时钟，下方可同步播放与单帧步进）'
+      }
+      vSyncHint()
+
+      const vLayout = (uA, uB) => {
+        dual = !!(uA && uB)
+        if (dual) {
+          vidA.style.display = 'block'
+          vidB.style.display = 'block'
+          vidA.style.position = 'absolute'
+          vidA.style.inset = '0'
+          vidA.style.width = '100%'
+          vidA.style.height = '100%'
+          vidA.style.objectFit = 'cover'
+          divider.style.display = 'block'
+          tagA.style.display = 'inline'
+          tagB.style.display = 'inline'
+        } else {
+          // 单侧可用：退化为单视频铺满（不画空壳分割线）
+          divider.style.display = 'none'
+          const solo = uA ? vidA : vidB
+          const other = uA ? vidB : vidA
+          other.style.display = 'none'
+          solo.style.display = 'block'
+          solo.style.position = 'static'
+          solo.style.width = '100%'
+          solo.style.height = 'auto'
+          solo.style.objectFit = 'contain'
+          solo.style.clipPath = 'none'
+          tagA.style.display = uA ? 'inline' : 'none'
+          tagB.style.display = uB ? 'inline' : 'none'
+        }
+        applyVRatio()
+      }
+
+      refreshers.push(() => {
+        const pv = cur.preview
+        // 预览完成判据：有 preview url 时看 progress；无 preview 的节点（纯对比）
+        // 按执行状态 success 判完成
+        const pvDone = (!pv || !pv.url)
+          ? cur.status === 'success'
+          : (typeof pv.progress !== 'number' || pv.progress >= 1)
+        if (!pvDone || !cur.execution) {
+          vcmpWrap.style.display = 'none'
+          srcA = ''
+          srcB = ''
+          return
+        }
+        const media = cur.media || {}
+        const resolved = resolvedInputs() || {}
+        const urlFor = (mk, rk) => {
+          const pinned = media[mk]
+          if (pinned) return asMediaSrc(pinned)
+          const ref = resolved[rk]
+          const oid = ref && (typeof ref === 'string' ? ref : (ref.$id || ref.id || ''))
+          return oid ? nodeProxyUrl('/videos/' + oid, 'GET') : ''
+        }
+        const uA = urlFor('input_a', vKeyA)
+        const uB = urlFor('input_b', vKeyB)
+        if (!uA && !uB) {
+          // 两侧都拿不到（未物化 + 对象已驱逐）：不显示空壳分割线
+          vcmpWrap.style.display = 'none'
+          srcA = ''
+          srcB = ''
+          return
+        }
+        vcmpWrap.style.display = 'block'
+        prevWrap.style.display = 'none'
+        missA = !uA
+        missB = !uB
+        if (uA && srcA !== uA) {
+          srcA = uA
+          errA = false
+          vidA.src = uA
+          // 换了片子 ⇒ 胶片条上的缩略图也过期了，拆掉让下面重建
+          if (vScrub) { try { vScrub.destroy() } catch (_) {}; vScrub = null }
+        }
+        if (uB && srcB !== uB) { srcB = uB; errB = false; vidB.src = uB }
+        vLayout(uA, uB)
+        vSyncHint()
+        if (!vScrub) {
+          // 左侧挂胶片条当主时钟；抽帧失败/环境不支持时它自己退回原生 controls，
+          // 但对比区已有控制行 ⇒ 再关掉原生 controls 避免双重 UI。
+          vScrub = attachScrubber(vidA, vScrubHost, {
+            showControls: false,
+            fps: videoFpsHint(cur, spec),
+            onSeek: () => { syncB(true); updateFrame() },
+            // 抽帧中途降级时也别把原生 controls 叠到对比区（自带控制行）
+            onDegrade: () => { try { vidA.controls = false } catch (_) {} },
+          })
+          try { vidA.controls = false } catch (_) {}
+        }
+        updateFrame()
+      })
+      teardowns.push(() => {
+        stopTick()
+        if (vScrub) { try { vScrub.destroy() } catch (_) {} }
+        vScrub = null
       })
     }
 
@@ -2752,10 +3451,15 @@ function createNodeWidget(spec) {
       controls.append(advToggle, advBox)
     }
 
-    // ---- 本地媒体显示区（可选 spec.mediaImageParam / mediaImageOutput / mediaVideoOutput）----
+    // ---- 本地媒体显示区（可选 spec.mediaImageParam / spec.mediaVideoParam /
+    // mediaImageOutput / mediaVideoOutput）----
     // 直读 FlowX 所在机器的本地文件（Studio 同源媒体端点），图片点击进可缩放
     // lightbox，视频内嵌播放 + ⛶ 放大。与 preview 帧互补：preview 是执行过程
     // 帧（推理服务内存缓冲，易失），本区是落盘结果/参数源文件（持久）。
+    // mediaVideoParam 与 mediaImageParam 同构（参数键名 → 本机路径），差别只在
+    // 当成视频渲染 + 挂胶片条；load-video 用它把自己的 video_path 直接播出来。
+    const MEDIA_PARAM_KEY = spec.mediaVideoParam || spec.mediaImageParam
+    const mediaDeclared = !!(MEDIA_PARAM_KEY || spec.mediaImageOutput || spec.mediaVideoOutput)
     const mediaBox = h('div', 'display:none;position:relative;margin-bottom:4px;border-radius:8px;overflow:hidden;background:' + NW.mediaBg)
     const mediaImg = h('img', 'display:none;width:100%;border-radius:8px;cursor:zoom-in')
     const mediaVideo = h('video', 'display:none;width:100%;background:#000;border-radius:8px')
@@ -2763,13 +3467,25 @@ function createNodeWidget(spec) {
     mediaVideo.loop = true
     mediaVideo.muted = true
     mediaVideo.playsInline = true
+    mediaVideo.preload = 'auto'
+    // 落盘视频的胶片条拖动控件宿主（同上：抽帧失败自动退回原生 controls）
+    const mediaScrubHost = h('div', '')
+    let mediaScrub = null
+    let mediaScrubFor = ''
+    const dropMediaScrub = () => {
+      if (mediaScrub) { try { mediaScrub.destroy() } catch (_) {} }
+      mediaScrub = null
+      mediaScrubFor = ''
+      try { mediaScrubHost.textContent = '' } catch (_) {}
+      try { mediaVideo.controls = true } catch (_) {}
+    }
     const mediaExpand = h('button', BTN_CSS + ';position:absolute;top:6px;right:6px;display:none', '⛶')
     mediaExpand.title = '放大播放'
     const mediaPlaceholder = h('div', 'padding:14px 8px;text-align:center;font-size:10px;color:var(--nw-text-faint, rgba(255,255,255,0.3))')
     mediaBox.append(mediaImg, mediaVideo, mediaPlaceholder, mediaExpand)
     const mediaPath = h('div', 'color:var(--nw-text-faint, rgba(255,255,255,0.4));margin-bottom:6px;word-break:break-all;font-size:10px')
 
-    if (spec.mediaImageParam || spec.mediaImageOutput || spec.mediaVideoOutput) {
+    if (mediaDeclared) {
       mediaImg.addEventListener('click', () => {
         if (!mediaImg.src || mediaImg.style.display === 'none') return
         setLightbox(buildImageLightbox(mediaImg.src, mediaPath.textContent, closeLightbox))
@@ -2793,11 +3509,11 @@ function createNodeWidget(spec) {
     // ---- 输出区 ----
     const outBox = h('div', 'color:' + NW.textDim + ';word-break:break-all')
 
-    // 布局顺序：状态行 → 图像相关区（过程/结果预览帧、前后对比、本地图片/视频、
-    // ▶重放、实时预览开关）→ 参数控件 → 输出。图像预览一律置顶，手机窄画布上
-    // 不必往下滚就能看到结果；无预览/无媒体/无重放的节点这些块是 display:none，
-    // 不占位也不改变观感。
-    el.append(header, prevWrap, cmpWrap, paintWrap, psWrap, mmWrap, blWrap, tgWrap, mediaBox, mediaPath, replayRow, peRow, controls, outBox)
+    // 布局顺序：状态行 → 图像相关区（过程/结果预览帧、前后对比、视频对比、
+    // 本地图片/视频、▶重放、实时预览开关）→ 参数控件 → 输出。图像预览一律置顶，
+    // 手机窄画布上不必往下滚就能看到结果；无预览/无媒体/无重放的节点这些块是
+    // display:none，不占位也不改变观感。
+    el.append(header, prevWrap, cmpWrap, vcmpWrap, paintWrap, psWrap, mmWrap, blWrap, tgWrap, mediaBox, mediaScrubHost, mediaPath, replayRow, peRow, controls, outBox)
     if (spec.note) el.append(h('div', 'font-size:9px;color:var(--nw-text-faint, rgba(255,255,255,0.3));margin-top:4px', spec.note))
 
     let lastPreviewUrl = ''
@@ -2815,7 +3531,7 @@ function createNodeWidget(spec) {
         // URL 里没有 /videos/ → 原来会被判成图片、用 <img> 加载 mp4、
         // onerror 把整个预览块 display:none（事故现场：跑完刷新就看不到预览）。
         // 改为「路径含 /videos/ **或** 扩展名是视频容器」双判据。
-        const isVid = /\/videos\//.test(effective) || /\.(mp4|webm|mov|mkv|avi|m4v)(\?|&|#|$)/i.test(effective)
+        const isVid = isVideoUrl(effective)
         prevImg.style.display = isVid ? 'none' : 'block'
         prevVideo.style.display = isVid ? 'block' : 'none'
         if (effective !== lastPreviewUrl) {
@@ -2830,23 +3546,57 @@ function createNodeWidget(spec) {
         if (!prevInfo.textContent || running) {
           prevInfo.textContent = prog !== null ? `进度 ${Math.round(prog * 100)}%` : ''
         }
+        // 胶片条拖动控件：只在**完成态**（progress>=1、或无 progress 且非 running）
+        // 上，且仅在视频时；执行中视频还在写盘，抽帧会拿到半截/黑帧 ⇒ 保留原生
+        // controls（降级路径也是它）。
+        const done = !running && (prog === null || prog >= 1)
+        const wantScrub = isVid && done
+        if (wantScrub && prevScrubFor !== effective) {
+          dropPrevScrub()
+          prevScrubFor = effective
+          prevScrub = attachScrubber(prevVideo, prevScrubHost, { fps: videoFpsHint(p, spec) })
+        } else if (!wantScrub && prevScrubFor) {
+          dropPrevScrub()
+        }
       } else {
         // 无预览帧：不展示（媒体一律经预览帧中转 GET preview-frame 或媒体代理
         // service-proxy 拉取；outputs/metadata 禁止内嵌 base64/data URL）
         prevWrap.style.display = 'none'
         lastPreviewUrl = ''
+        dropPrevScrub()
         try { prevVideo.pause(); prevVideo.removeAttribute('src'); prevVideo.load() } catch (e) {}
       }
       const o = p.outputs || {}
-      // 本地媒体显示：参数源文件（load-image 类）或落盘结果（save-* 类）
-      if (spec.mediaImageParam || spec.mediaImageOutput || spec.mediaVideoOutput) {
-        const isVideo = !!spec.mediaVideoOutput
-        const fromParam = !!spec.mediaImageParam
+      // 本地媒体显示：参数源文件（load-image / load-video 类）或落盘结果（save-* 类）
+      if (mediaDeclared) {
+        const fromParam = !!MEDIA_PARAM_KEY
+        // 参数路径解析：字面量直用；绑**流水线参数**时用其当前值（paramValue）——
+        // 与 kind:'file' 控件的 effPath 同口径，否则模板里普遍写的
+        // `video_path: "{{ Param.src }}"` 在媒体区会只剩占位提示（wf157/wf181 教训）。
+        // 绑上游节点输出（kind='node'）时值由运行时决定 ⇒ 返回空串走占位提示。
+        let paramPath = fromParam ? String((p.params || {})[MEDIA_PARAM_KEY] || '') : ''
+        let paramWired = false
+        if (fromParam && isWired(paramPath)) {
+          const psrc0 = (p.paramSources || {})[MEDIA_PARAM_KEY] || {}
+          paramWired = psrc0.kind !== 'workflow' || !psrc0.paramValue
+          paramPath = psrc0.kind === 'workflow' ? String(psrc0.paramValue || '') : ''
+        }
         const path = fromParam
-          ? String((p.params || {})[spec.mediaImageParam] || '')
+          ? paramPath
           : String(o[spec.mediaImageOutput || spec.mediaVideoOutput] || '')
-        const wired = fromParam && isWired(path)
-        if (path && !wired) {
+        // 视频判据：video 类声明直接算视频；否则用「/videos/ 或视频容器扩展名」双判据
+        // （同 isVideoUrl，防止把 mp4 当图片塞进 <img>）
+        const isVideo = !!spec.mediaVideoParam || !!spec.mediaVideoOutput || isVideoUrl(path)
+        const wired = paramWired
+        // 同一段视频不要在节点上放两遍：load-video 这类节点执行成功后预览区已经在播
+        // 服务端对象（同一份字节），此时本地源文件区不再叠一个播放器（路径说明仍保留）。
+        const dedupeVideo = fromParam && !!spec.mediaVideoParam && !!path && !wired
+          && !!(p.preview && p.preview.url && isVideoUrl(p.preview.url))
+        if (dedupeVideo) {
+          mediaBox.style.display = 'none'
+          mediaPath.textContent = path + (o.size_bytes ? `（${(Number(o.size_bytes) / 1024).toFixed(0)}KB）` : '')
+          if (mediaScrubFor) dropMediaScrub()
+        } else if (path && !wired) {
           const src = mediaUrl(path)
           mediaBox.style.display = 'block'
           mediaPlaceholder.style.display = 'none'
@@ -2856,6 +3606,14 @@ function createNodeWidget(spec) {
           const el2 = isVideo ? mediaVideo : mediaImg
           if (el2.dataset.path !== path) { el2.src = src; el2.dataset.path = path }
           mediaPath.textContent = path + (o.size_bytes ? `（${(Number(o.size_bytes) / 1024).toFixed(0)}KB）` : '')
+          // 落盘/本地视频直接换胶片条（文件已完整写盘，可安全抽帧）
+          if (isVideo) {
+            if (mediaScrubFor !== path) {
+              dropMediaScrub()
+              mediaScrubFor = path
+              mediaScrub = attachScrubber(mediaVideo, mediaScrubHost, { fps: videoFpsHint(p, spec) })
+            }
+          } else if (mediaScrubFor) dropMediaScrub()
         } else if (fromParam) {
           // 无路径或绑定态：占位提示
           mediaBox.style.display = 'block'
@@ -2863,11 +3621,15 @@ function createNodeWidget(spec) {
           mediaVideo.style.display = 'none'
           mediaExpand.style.display = 'none'
           mediaPlaceholder.style.display = 'block'
-          mediaPlaceholder.textContent = wired ? '图片路径由绑定提供，执行后可见' : '未设置图片路径'
+          mediaPlaceholder.textContent = wired
+            ? (spec.mediaVideoParam ? '视频路径由绑定提供，执行后可见' : '图片路径由绑定提供，执行后可见')
+            : (spec.mediaVideoParam ? '未设置视频路径' : '未设置图片路径')
           mediaPath.textContent = ''
+          if (mediaScrubFor) dropMediaScrub()
         } else {
           mediaBox.style.display = 'none'
           mediaPath.textContent = ''
+          if (mediaScrubFor) dropMediaScrub()
         }
       }
       outBox.textContent = ''
@@ -2887,7 +3649,18 @@ function createNodeWidget(spec) {
 
     return {
       update(next) { render(next) },
-      unmount() { if (closePaintEditor) closePaintEditor(); closeLightbox(); closeTextEditor(); document.removeEventListener('keydown', onEsc); el.textContent = '' },
+      unmount() {
+        if (closePaintEditor) closePaintEditor()
+        closeLightbox()
+        closeTextEditor()
+        document.removeEventListener('keydown', onEsc)
+        // 视频胶片条/同步轮询等有生命周期的资源必须显式撤掉（el.textContent='' 只
+        // 摘 DOM，interval 与事件监听会泄漏）
+        try { dropPrevScrub() } catch (_) {}
+        try { dropMediaScrub() } catch (_) {}
+        for (const fn of teardowns) { try { fn() } catch (_) {} }
+        el.textContent = ''
+      },
     }
   }
 }
@@ -2896,6 +3669,8 @@ function createNodeWidget(spec) {
 // 多挂一个静态属性不影响运行时行为）
 createNodeWidget.simplifyStrokes = simplifyStrokes
 createNodeWidget.simplifyPoints = simplifyPoints
+// 视频胶片条（测试出口：直接验降级入口与 16 格抽帧/帧号/seek 完整路径）
+createNodeWidget.createVideoScrubber = createVideoScrubber
 
 // ---- 节点专属定义（widget-def.js，由 build-widget.py 拼接，请勿直接编辑本文件）----
 const WIDGET_SPEC = {

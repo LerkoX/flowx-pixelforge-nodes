@@ -6,3 +6,4 @@ node_modules/
 
 # vibe 工作流 worktree 落点
 /.flowx/
+.pi-vibe/

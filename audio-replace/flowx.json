@@ -1,0 +1,98 @@
+{
+  "name": "audio-replace",
+  "version": "1.0.0",
+  "displayName": "音轨替换/混音",
+  "description": "用本地音频文件（TTS 台词/旁白 mp3）替换或叠加视频音轨。audio_files 逗号分隔本地路径；delays 对应起始秒；keep_original=1 保留原音轨压低混入。输出落盘 file_path。",
+  "category": "video",
+  "icon": "🔊",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "main.py",
+    "flowx_client.py",
+    "executor_base.py"
+  ],
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": true,
+      "description": "推理服务地址"
+    },
+    {
+      "name": "video",
+      "type": "string",
+      "required": true,
+      "description": "源视频对象 ID"
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "Studio 宿主机侧可达地址（留空同 service_url）"
+    },
+    {
+      "name": "path",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "本地视频路径（优先于 video 对象；上游 file_path 直连时用）"
+    },
+    {
+      "name": "audio_files",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "本地音频路径，逗号分隔（如 /root/tts_line.mp3）"
+    },
+    {
+      "name": "delays",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "各音频起始秒，逗号分隔（默认 0）"
+    },
+    {
+      "name": "keep_original",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "1=保留原音轨压低混入；0=完全替换"
+    },
+    {
+      "name": "original_volume",
+      "type": "string",
+      "required": false,
+      "default": "0.25",
+      "description": "原音轨音量（keep_original=1 时）"
+    },
+    {
+      "name": "output_dir",
+      "type": "string",
+      "required": false,
+      "default": "~/flowx-output",
+      "description": "输出目录"
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "令牌"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "file_path",
+      "type": "string",
+      "description": "混音后 mp4 本地路径"
+    }
+  ],
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

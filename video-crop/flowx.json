@@ -1,0 +1,91 @@
+{
+  "name": "video-crop",
+  "version": "1.0.0",
+  "displayName": "视频画面裁切",
+  "description": "下载 VIDEO 对象 → ffmpeg crop 裁切画面（如裁掉底部字幕带）→ 上传新 VIDEO 对象。参数 crop_w/crop_h 为 0 时保持原尺寸仅重编码。",
+  "category": "video",
+  "icon": "✂️",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "main.py",
+    "flowx_client.py",
+    "executor_base.py"
+  ],
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": true,
+      "description": "推理服务地址"
+    },
+    {
+      "name": "video",
+      "type": "string",
+      "required": true,
+      "description": "源视频对象 ID"
+    },
+    {
+      "name": "path",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "本地视频路径（优先于 video 对象；本地执行器直连文件时用）"
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "Studio 宿主机侧可达地址（留空同 service_url）"
+    },
+    {
+      "name": "crop_w",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "裁切宽度（0=保持）"
+    },
+    {
+      "name": "crop_h",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "裁切高度（0=保持）"
+    },
+    {
+      "name": "crop_x",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "裁切起始 X"
+    },
+    {
+      "name": "crop_y",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "裁切起始 Y"
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "令牌"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "video",
+      "type": "string",
+      "description": "裁切后 VIDEO 对象 ID"
+    }
+  ],
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

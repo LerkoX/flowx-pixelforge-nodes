@@ -65,7 +65,7 @@ Comfy-Org 发布时已固定，ComfyUI 原生即此路径）；
 同 seed 逐字节一致验证，只能用 PSNR + 人眼 + 锐度/闪烁对比。
 """
 
-OP_VERSION = "a4ee9b92b9b4"
+OP_VERSION = "b21403de341b"
 OP_FAMILY = "minimax_h3"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -2263,16 +2263,21 @@ def _prepare_guides(pipe, guide_video, guide_frame_idx, num_frames,
         with torch.no_grad():
             posterior = avec.encode(wav[:, None].to(device),
                                     return_dict=False)[0]
-        alat = posterior.mode().float().cpu()  # (2, C, T)
+        # 官方口径（encoders.py:722-763 逐字）：先 transpose(1,2) 成
+        # (2, T, C)，再按 channel 维归一化（mean/std 是 per-channel 常数，
+        # view(1,1,-1) 落在最后一维）。⚠ 顺序不能反——先归一化会把
+        # (1,1,C) 广播到 T 轴上报 "size mismatch at dimension 2"
+        # （2238 首轮实踩：T=38 vs C=32）。
+        alat = posterior.mode().float().cpu().transpose(1, 2)  # (2, T, C)
         am = torch.as_tensor(avec.config.latents_mean,
                              dtype=torch.float32).view(1, 1, -1)
         asd = torch.as_tensor(avec.config.latents_std,
                               dtype=torch.float32).view(1, 1, -1)
         alat = (alat - am) / asd
-        rt = min(int(alat.shape[-1]), int(max_rt))
-        alat = alat[..., :rt]
-        audio_rows = alat.transpose(1, 2).reshape(-1, alat.shape[1])
-        # (2,T,C) → (2T, C) channel-major：前 T 行声道 0，后 T 行声道 1
+        rt = min(int(alat.shape[1]), int(max_rt))
+        alat = alat[:, :rt, :]
+        audio_rows = alat.reshape(-1, alat.shape[-1])
+        # (2,rt,C) → (2*rt, C) channel-major：前 rt 行声道 0，后 rt 行声道 1
 
     print(f"[minimax-h3] guide: {n} 帧 @{resolved}（vt={vt}）"
           f"{' + 音轨 ' + str(rt) + ' latent' if rt else ''} "
@@ -2856,9 +2861,15 @@ def register(registry):
             _ensure_guide_patches()
             # 同 inpaint 的 mmgp 默认设备污染防御（encode 路径会建张量）
             torch.set_default_device("cpu")
-            guides, g_h, g_w = _prepare_guides(
-                pipe, guide_video, guide_frame_idx, aligned,
-                height, width, seed, op_name)
+            try:
+                guides, g_h, g_w = _prepare_guides(
+                    pipe, guide_video, guide_frame_idx, aligned,
+                    height, width, seed, op_name)
+            except Exception:
+                import traceback as _tb
+                print(f"[minimax-h3] {op_name} 引导准备异常完整栈："
+                      + chr(10) + _tb.format_exc(), flush=True)
+                raise
             pipe._h3_guides = guides
             # 画布未显式给定时跟随引导视频尺寸（续写场景 = 源视频画布）；
             # 显式给定时引导已被 resize 到该画布（_prepare_guides 内）

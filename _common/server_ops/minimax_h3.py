@@ -2014,8 +2014,11 @@ def _ensure_guide_patches():
         bs = self.get_block_state(state)
         anchors = list(getattr(bs, "keyframe_anchors", None) or ())
         anchors += [{"guide": g} for g in guides]
+        # ⚠ 直接属性写入，不能用 set_block_state：它会校验本步声明的
+        # intermediate_outputs（num_latent_frames 等此刻还没算出来）
+        # → "Intermediate output missing"（exec 2238 第二轮实踩）。
+        # BlockState 是普通属性容器，赋值即生效。
         bs.keyframe_anchors = tuple(anchors)
-        self.set_block_state(state, bs)
         return orig_layout_call(self, components, state)
 
     LayoutStep.__call__ = _layout_call

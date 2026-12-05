@@ -96,6 +96,24 @@
       "default": ""
     },
     {
+      "name": "guide_video",
+      "type": "string",
+      "required": false,
+      "description": "可选：Add Guide 引导视频对象 ID（video-trim 截的上一段尾 22 帧+音轨，长视频续写）。锚定到本段 frame_idx（默认 0=开头），运动惯性+音轨语义连续；拼接时裁掉本段前 22 帧。与 references/inpaint 互斥",
+      "source": {
+        "nodeRef": "video-trim",
+        "output": "video",
+        "description": "推荐由 video-trim 截尾帧提供"
+      }
+    },
+    {
+      "name": "guide_frame_idx",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "引导锚点像素帧（0=本段开头；负值从末尾倒数，如 -22）"
+    },
+    {
       "name": "inpaint_video",
       "type": "string",
       "description": "可选：局部编辑源视频对象 ID（load-video 输出）。与 inpaint_mask 同时接线——遮罩外画面冻结，仅重绘遮罩区（人物替换）",

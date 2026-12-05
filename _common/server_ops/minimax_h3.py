@@ -65,7 +65,7 @@ Comfy-Org 发布时已固定，ComfyUI 原生即此路径）；
 同 seed 逐字节一致验证，只能用 PSNR + 人眼 + 锐度/闪烁对比。
 """
 
-OP_VERSION = "32ffc7950219"
+OP_VERSION = "a4ee9b92b9b4"
 OP_FAMILY = "minimax_h3"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -1637,6 +1637,465 @@ def _install_ancestral_step(pipe, eta, s_noise=1.0):
     return sched, orig_step
 
 
+# ---------------------------------------------------------------------------
+# Add Guide（ComfyUI MiniMaxH3AddGuide 移植，2026-12）：
+# 多帧画面 + 音轨「锚定」到目标视频时间轴的任意像素帧位置——长视频续写的
+# 正解（替代末帧单帧续接：运动惯性 + 音轨语义都能续上）。
+#
+# 机制（comfy-src/nodes_minimax_h3.py MiniMaxH3AddGuide +
+# comfy-src/minimax/model_master.py PackedLayout 逐行对拍）：
+# - 引导帧数对齐 17k+5（>=5 帧向下裁；<5 帧退化单帧；22 帧 = 7 latent token）
+# - 时间锚：cond_t = text_len + (5/3) * frame_idx；视频块内每 latent 帧的
+#   rotary 时间 = 从 cond_t 起的 (5/3)*(1,4,4,4,4) spans 前缀和；音频行从同一
+#   cond_t 起 1.0/latent（24fps * 5/3 = 40 latent/s 对齐），w 钉目标宽度网格两端
+# - 条件值：画面 center-crop 到目标画布 → 视频 VAE 编码（seed 42）→ 加噪到
+#   aug=0.999；音轨 → 音频 VAE posterior.mode()（不采样、不加噪，
+#   AUDIO_COND_TIMESTEP=1.0）→ 归一化 → channel-major 打包
+# - 条件行永不去噪：布局把引导行计为前导条件行（num_condition_video/audio_
+#   rows），denoise 循环只写 latents[nc:]，AfterDenoise 丢弃条件行——
+#   diffusers 侧这三个环节**本来就通用**（ref2va 布局已有多帧块+音频条件行），
+#   只需推广 fl2va/t2va 布局步骤 + 注入条件值。
+# - 引导不进文本侧（无 <Picture> vision token，与 ComfyUI Add Guide 一致）。
+# - 音频裁剪：max_rt = floor(目标 audio_latents - (5/3)*frame_idx)。
+#
+# diffusers 侧 patch 点（5 处，全部「无引导时委派原实现」，零行为变化）：
+#   1. MiniMaxH3PrepareLayoutStep.__call__：把引导描述符合并进
+#      keyframe_anchors（dict 项，原实现只认 first/last 字符串）
+#   2. MiniMaxH3PrepareLayoutStep.build_packed_sequence：推广版布局构建器
+#      （多帧条件块 + 音频条件行 + 任意像素锚）
+#   3. MiniMaxH3PrepareLatentsStep.__call__（t2va 链）：生成噪声后前置注入
+#      引导行（fl2va 链有 condition_rows 时跳过，由 4/5 注入）
+#   4. MiniMaxH3PrepareConditionLatentsStep.__call__（fl2va 链）：引导视频行
+#      追加到 condition_rows（先临时减去引导行数过官方校验，注入后恢复）
+#   5. MiniMaxH3FL2VAPrepareLatentsStep.__call__（fl2va 链）：引导音频行前
+#      置到 audio_latents
+# ---------------------------------------------------------------------------
+
+_GUIDE_FRAME_RESCALE = 5.0 / 3.0    # 每像素帧的 rotary 时间单位
+_GUIDE_FRAMES_PER_LATENT = (1, 4, 4, 4, 4)  # 17k+5 网格 ↔ latent token 映射
+
+
+def _guide_align_frames(n):
+    """引导帧数对齐 17k+5（>=5 向下裁；<5 退化单帧，ComfyUI 同口径）。"""
+    n = int(n)
+    if n < 5:
+        return 1
+    while n % 17 != 5:
+        n -= 1
+    return n
+
+
+def _resize_cover(img, width, height):
+    """PIL 版 aspect-preserving cover crop（ComfyUI _resize 的 center 模式）。"""
+    w, h = img.size
+    if (w, h) == (width, height):
+        return img
+    scale = max(width / w, height / h)
+    nw, nh = max(width, round(w * scale)), max(height, round(h * scale))
+    img = img.resize((nw, nh))
+    x0, y0 = (nw - width) // 2, (nh - height) // 2
+    return img.crop((x0, y0, x0 + width, y0 + height))
+
+
+def _resample_linear(wav, sr, target_sr):
+    """(C, N) torch 波形线性插值重采样（引导音轨 <1s，线性足够）。"""
+    import torch
+    if int(sr) == int(target_sr):
+        return wav
+    n_new = max(1, int(round(wav.shape[-1] * float(target_sr) / float(sr))))
+    idx = torch.linspace(0, wav.shape[-1] - 1, n_new)
+    i0 = idx.floor().long()
+    frac = (idx - i0.to(idx.dtype)).to(wav.dtype)
+    i1 = (i0 + 1).clamp(max=wav.shape[-1] - 1)
+    return torch.lerp(wav[..., i0], wav[..., i1], frac)
+
+
+def _prepare_guides(pipe, guide_video, guide_frame_idx, num_frames,
+                    height, width, seed, op_name="minimax.h3.sample"):
+    """引导视频（尾段画面+音轨）→ 布局描述符 + 打包条件行。
+
+    返回 (guides, canvas_h, canvas_w)。guides 每项：
+      frame_idx: 解析后的锚点像素帧（负索引已换算）
+      vt/rt:     视频 latent 帧数 / 音频 latent 帧数（编码实际产出）
+      video_rows: (vt*rows_per_frame, dim) fp32 cpu——已加噪 0.999 并 patchify
+      audio_rows: (rt*2, C) fp32 cpu——干净（不噪）channel-major，或 None
+    """
+    import math
+
+    import numpy as np
+    import torch
+    from diffusers.modular_pipelines.minimax_h3.before_denoise import (
+        patchify_video_latents)
+    from diffusers.modular_pipelines.minimax_h3.modular_pipeline import (
+        audio_latent_num_frames, video_latent_num_frames)
+    from diffusers.utils.torch_utils import randn_tensor
+
+    # —— 解码引导视频（对象 frames 形态或落盘路径）——
+    vdata = guide_video
+    if isinstance(vdata, dict) and vdata.get("frames"):
+        frames = list(vdata["frames"])
+        audio, sample_rate = vdata.get("audio"), vdata.get("sample_rate")
+    elif isinstance(vdata, dict) and vdata.get("path"):
+        d = _decode_video_reference(vdata["path"])
+        frames, audio, sample_rate = d["frames"], d["audio"], d["sample_rate"]
+    else:
+        raise ValueError(f"{op_name}: guide_video 对象无 frames/path"
+                         "（须为 load-video / video-trim 的输出）")
+    if not frames:
+        raise ValueError(f"{op_name}: guide_video 无有效帧")
+
+    # —— 画布：显式 h/w 优先；否则跟随引导视频尺寸（续写场景 = 源视频画布，
+    # 引导段本就是上一段的产物，尺寸已在 32 网格上）——
+    mult = int(getattr(pipe, "canvas_multiple", 32) or 32)
+    if int(height) > 0 and int(width) > 0:
+        canvas_w, canvas_h = int(width), int(height)
+    else:
+        w0, h0 = frames[0].size
+        canvas_w = max(mult, int(round(w0 / mult)) * mult)
+        canvas_h = max(mult, int(round(h0 / mult)) * mult)
+
+    # —— 帧数对齐 + 锚点解析（ComfyUI 逐字口径）——
+    n = _guide_align_frames(len(frames))
+    frames = [_resize_cover(f, canvas_w, canvas_h) for f in frames[:n]]
+    num_frames = int(num_frames)
+    resolved = int(guide_frame_idx)
+    if resolved < 0:
+        resolved = num_frames + resolved
+    if resolved < 0 or (resolved + n > num_frames and n > 1):
+        raise ValueError(
+            f"{op_name}: {n} 帧的引导段锚在 frame_idx={guide_frame_idx}"
+            f"（解析为 {resolved}）超出目标视频的 {num_frames} 帧")
+    if n == 1 and resolved >= num_frames:
+        raise ValueError(
+            f"{op_name}: frame_idx {guide_frame_idx} 超出目标视频的"
+            f" {num_frames} 帧")
+
+    # —— 视频 VAE 编码（bf16 内联，与 _prepare_inpaint 同径：官方 fp32 路径
+    # 峰值 ~13G 必爆；官方收尾本就 round fp16，精度口径不变）——
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    vae = pipe.vae
+    pixels = torch.from_numpy(
+        np.stack([np.asarray(f) for f in frames])
+    ).permute(3, 0, 1, 2).unsqueeze(0).to(device)  # (1,3,T,H,W) uint8
+    pixel_mean = torch.tensor(pipe.pixel_mean, device=device,
+                              dtype=torch.bfloat16).view(1, -1, 1, 1, 1)
+    pixel_std = torch.tensor(pipe.pixel_std, device=device,
+                             dtype=torch.bfloat16).view(1, -1, 1, 1, 1)
+    pixels_f = (pixels.to(torch.bfloat16).div(255.0) - pixel_mean) / pixel_std
+    del pixels
+    with torch.no_grad():
+        posterior = vae.encode(pixels_f, return_dict=False)[0]
+        latent = posterior.sample(generator=torch.Generator().manual_seed(
+            int(getattr(pipe, "keyframe_encode_seed", 42))))
+    del pixels_f, posterior
+    latent = latent.to(torch.float16).float().cpu()
+    lm = torch.as_tensor(vae.config.latents_mean, dtype=torch.float32,
+                         device="cpu").view(1, -1, 1, 1, 1)
+    ls = torch.as_tensor(vae.config.latents_std, dtype=torch.float32,
+                         device="cpu").view(1, -1, 1, 1, 1)
+    latent = (latent - lm) / ls
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+
+    vt = int(latent.shape[2])
+    if n >= 5:
+        expect_vt = video_latent_num_frames(
+            n, int(pipe.vae_frames_per_chunk), int(pipe.vae_latents_per_chunk))
+        if vt != expect_vt:
+            raise ValueError(
+                f"{op_name}: 引导 {n} 帧编码出 {vt} 个 latent 帧，"
+                f"应为 {expect_vt}（17k+5 网格）")
+
+    # —— 加噪到 0.999 并 patchify（官方 PrepareConditionLatents 同径；
+    # 噪声用请求 seed 派生的独立生成器，不动请求 RNG 流的官方抽取顺序）——
+    gen = torch.Generator(device="cpu").manual_seed(int(seed) + 1000)
+    noise = randn_tensor(latent.shape, generator=gen, device=device,
+                         dtype=torch.float32)
+    aug = float(getattr(pipe, "keyframe_noise_aug", 0.999))
+    noised = pipe.scheduler.scale_noise(latent.to(device), aug, noise)
+    video_rows = patchify_video_latents(
+        noised, tuple(pipe.patch_size)).float().cpu()
+    del latent, noise, noised
+
+    # —— 音轨编码（ref2va 编码路径逐字口径：posterior.mode() 不采样、
+    # 不加噪——AUDIO_COND_TIMESTEP=1.0 完全干净；归一化后 channel-major）——
+    audio_rows, rt = None, 0
+    if audio is not None and getattr(pipe, "audio_vae", None) is not None:
+        target_at = audio_latent_num_frames(
+            num_frames, fps=float(getattr(pipe, "fps", 24) or 24))
+        max_rt = math.floor(target_at - _GUIDE_FRAME_RESCALE * resolved)
+        if max_rt < 1:
+            raise ValueError(
+                f"{op_name}: frame_idx={guide_frame_idx} 已越过目标视频"
+                "音轨末尾，引导音频无处锚定")
+        avec = pipe.audio_vae
+        wav = audio if torch.is_tensor(audio) else torch.as_tensor(audio)
+        wav = wav.float()
+        if wav.ndim == 1:
+            wav = wav.unsqueeze(0)
+        if wav.shape[0] == 1:  # 单声道 → 双声道（布局按立体声 2 声道打包）
+            wav = wav.repeat(2, 1)
+        elif wav.shape[0] > 2:
+            wav = wav[:2]
+        wav = _resample_linear(wav, int(sample_rate or 32000),
+                               int(getattr(pipe, "audio_sampling_rate", 32000)
+                                   or 32000))
+        with torch.no_grad():
+            posterior = avec.encode(wav[:, None].to(device),
+                                    return_dict=False)[0]
+        alat = posterior.mode().float().cpu()  # (2, C, T)
+        am = torch.as_tensor(avec.config.latents_mean,
+                             dtype=torch.float32).view(1, 1, -1)
+        asd = torch.as_tensor(avec.config.latents_std,
+                              dtype=torch.float32).view(1, 1, -1)
+        alat = (alat - am) / asd
+        rt = min(int(alat.shape[-1]), int(max_rt))
+        alat = alat[..., :rt]
+        audio_rows = alat.transpose(1, 2).reshape(-1, alat.shape[1])
+        # (2,T,C) → (2T, C) channel-major：前 T 行声道 0，后 T 行声道 1
+
+    print(f"[minimax-h3] guide: {n} 帧 @{resolved}（vt={vt}）"
+          f"{' + 音轨 ' + str(rt) + ' latent' if rt else ''} "
+          f"画布 {canvas_w}x{canvas_h} aug={aug}", flush=True)
+    return ([{"frame_idx": resolved, "vt": vt, "rt": rt,
+              "video_rows": video_rows, "audio_rows": audio_rows}],
+            canvas_h, canvas_w)
+
+
+_GUIDE_PATCHED = False
+
+
+def _ensure_guide_patches():
+    """安装 Add Guide 的 5 处 diffusers patch（幂等；无引导时全部委派原实现）。
+
+    布局数学与 ComfyUI PackedLayout 逐行对拍（minimax/model_master.py:386-470）；
+    关键帧 first/last 分支保留官方 diffusers 原公式（双精度 pairwise 求和）。
+    """
+    global _GUIDE_PATCHED
+    if _GUIDE_PATCHED:
+        return
+    import numpy as np
+    import torch
+    from diffusers.modular_pipelines.minimax_h3 import before_denoise as _bd
+
+    LayoutStep = _bd.MiniMaxH3PrepareLayoutStep
+    orig_build = LayoutStep.build_packed_sequence
+    orig_layout_call = LayoutStep.__call__
+    _RES = _GUIDE_FRAME_RESCALE
+    _FPL = _GUIDE_FRAMES_PER_LATENT
+
+    def _build_generalized(text_token_tags, num_latent_frames, latent_height,
+                           latent_width, num_audio_latents, patch_size,
+                           audio_channels, audio_tag, video_tag,
+                           keyframe_anchors=()):
+        guides = [a["guide"] for a in keyframe_anchors
+                  if isinstance(a, dict) and "guide" in a]
+        if not guides:
+            return orig_build(text_token_tags, num_latent_frames,
+                              latent_height, latent_width, num_audio_latents,
+                              patch_size, audio_channels, audio_tag,
+                              video_tag, keyframe_anchors)
+        base = [a for a in keyframe_anchors
+                if not (isinstance(a, dict) and "guide" in a)]
+        _, patch_h, patch_w = patch_size
+        rows_per_frame = (latent_height // patch_h) * (latent_width // patch_w)
+        num_text_tokens = text_token_tags.shape[0]
+        n_cond_v = (len(base) + sum(int(g["vt"]) for g in guides)) \
+            * rows_per_frame
+        n_cond_a = sum(int(g["rt"]) for g in guides) * audio_channels
+        num_audio_rows = num_audio_latents * audio_channels
+        num_video_rows = num_latent_frames * rows_per_frame
+        sequence_length = (num_text_tokens + n_cond_v + n_cond_a
+                           + num_audio_rows + num_video_rows)
+
+        # 布局：[text | 条件视频行(关键帧+引导) | 条件音频行 | 目标音频 | 目标视频]
+        # 条件行在两个流里都保持「前导」约定（denoise 只写 [nc:]，
+        # AfterDenoise 丢前导行——下游全通用，无需再改）。
+        cond_v_start = num_text_tokens
+        cond_a_start = cond_v_start + n_cond_v
+        audio_start = cond_a_start + n_cond_a
+        video_start = audio_start + num_audio_rows
+
+        position_ids = torch.zeros(sequence_length, 3, dtype=torch.float64)
+        position_ids[:num_text_tokens, 0] = torch.arange(
+            num_text_tokens, dtype=torch.float64)
+        frame_grid, width_grid = _bd._frame_position_grid(
+            latent_height, latent_width, patch_h, patch_w)
+
+        # 关键帧（first/last 单帧）：官方公式原样保留
+        row = cond_v_start
+        for anchor in base:
+            if anchor == "first":
+                anchor_time = float(num_text_tokens)
+            elif anchor == "last":
+                spans = np.ones(num_latent_frames, dtype=np.float64) * _RES
+                for offset in range(len(_FPL)):
+                    spans[offset::len(_FPL)] *= _FPL[offset]
+                anchor_time = (float(num_text_tokens)
+                               + float(spans.sum()) - _RES)
+            else:
+                raise ValueError(
+                    f"keyframe anchor 须为 'first'/'last'，得到 {anchor!r}")
+            rows = slice(row, row + rows_per_frame)
+            position_ids[rows, 0] = anchor_time
+            position_ids[rows, 1:] = frame_grid
+            row += rows_per_frame
+
+        # 引导视频块（多帧）：cond_t = text_len + (5/3)*frame_idx，
+        # 块内时间 = 从 cond_t 起的 spans 前缀和（ComfyUI _video_grid 同式）
+        guide_times = []
+        for g in guides:
+            anchor_time = float(num_text_tokens) + _RES * float(g["frame_idx"])
+            guide_times.append(anchor_time)
+            vt = int(g["vt"])
+            n = vt * rows_per_frame
+            rows = slice(row, row + n)
+            tgrid = _bd._temporal_position_grid(vt, anchor_time)  # (vt,) fp64
+            position_ids[rows, 0] = tgrid.repeat_interleave(rows_per_frame)
+            position_ids[rows, 1:] = frame_grid.repeat(vt, 1)
+            row += n
+
+        # 引导音频块：与视频块共享同一锚点时间原点（channel-major，
+        # w 钉目标宽度网格两端，ComfyUI _audio_grid 同式）
+        row = cond_a_start
+        for g, anchor_time in zip(guides, guide_times):
+            rt = int(g["rt"])
+            if rt <= 0:
+                continue
+            rows = slice(row, row + rt * audio_channels)
+            _bd._fill_audio_positions(position_ids, rows, rt, anchor_time,
+                                      width_grid, audio_channels)
+            row += rt * audio_channels
+
+        # 目标音频/视频行：官方公式原样（仅起点平移）
+        audio_time = float(num_text_tokens) + torch.arange(
+            num_audio_latents, dtype=torch.float64)
+        position_ids[audio_start:video_start, 0] = audio_time.repeat(
+            audio_channels)
+        position_ids[audio_start:video_start, 2] = torch.cat(
+            [torch.full((num_audio_latents,), float(width_grid[0]),
+                        dtype=torch.float64),
+             torch.full((num_audio_rows - num_audio_latents,),
+                        float(width_grid[-1]), dtype=torch.float64)])
+        video_position_ids = torch.empty(num_latent_frames, rows_per_frame, 3,
+                                         dtype=torch.float64)
+        video_position_ids[:, :, 0] = _bd._temporal_position_grid(
+            num_latent_frames, float(num_text_tokens))[:, None]
+        video_position_ids[:, :, 1:] = frame_grid[None]
+        position_ids[video_start:] = video_position_ids.reshape(-1, 3)
+
+        video_indices = torch.cat([
+            torch.arange(cond_v_start, cond_a_start),
+            torch.arange(video_start, sequence_length)])
+        audio_indices = torch.arange(cond_a_start, video_start)
+        text_indices = torch.arange(num_text_tokens)
+
+        token_tags = torch.empty(sequence_length, dtype=torch.long)
+        token_tags[text_indices] = text_token_tags.to(torch.long)
+        token_tags[audio_indices] = audio_tag
+        token_tags[video_indices] = video_tag
+
+        return (position_ids, token_tags, video_indices, audio_indices,
+                text_indices, n_cond_v, n_cond_a)
+
+    LayoutStep.build_packed_sequence = staticmethod(_build_generalized)
+
+    def _layout_call(self, components, state):
+        guides = getattr(components, "_h3_guides", None)
+        if not guides:
+            return orig_layout_call(self, components, state)
+        bs = self.get_block_state(state)
+        anchors = list(getattr(bs, "keyframe_anchors", None) or ())
+        anchors += [{"guide": g} for g in guides]
+        bs.keyframe_anchors = tuple(anchors)
+        self.set_block_state(state, bs)
+        return orig_layout_call(self, components, state)
+
+    LayoutStep.__call__ = _layout_call
+
+    # t2va 链注入点：无 condition_rows 步骤，生成噪声后直接前置引导行
+    PrepStep = _bd.MiniMaxH3PrepareLatentsStep
+    orig_prep_call = PrepStep.__call__
+
+    def _prep_call(self, components, state):
+        components, state = orig_prep_call(self, components, state)
+        guides = getattr(components, "_h3_guides", None)
+        if not guides:
+            return components, state
+        bs = self.get_block_state(state)
+        if getattr(bs, "condition_rows", None) is not None:
+            # fl2va 链：引导视频行由 PrepareConditionLatents 注入
+            return components, state
+        dev = bs.latents.device
+        bs.latents = torch.cat(
+            [g["video_rows"].to(dev) for g in guides] + [bs.latents])
+        arows = [g["audio_rows"] for g in guides
+                 if g.get("audio_rows") is not None]
+        if arows:
+            bs.audio_latents = torch.cat(
+                [a.to(bs.audio_latents.device) for a in arows]
+                + [bs.audio_latents])
+        self.set_block_state(state, bs)
+        return components, state
+
+    PrepStep.__call__ = _prep_call
+
+    # fl2va 链注入点①：引导视频行追加到 condition_rows。
+    # 官方步骤末尾校验「打包行数 == 布局预留行数」——布局里引导行已计入，
+    # 先临时减去让官方校验只看关键帧部分，注入后恢复完整计数。
+    CondStep = _bd.MiniMaxH3PrepareConditionLatentsStep
+    orig_cond_call = CondStep.__call__
+
+    def _cond_call(self, components, state):
+        guides = getattr(components, "_h3_guides", None)
+        if not guides:
+            return orig_cond_call(self, components, state)
+        bs = self.get_block_state(state)
+        full = int(bs.num_condition_video_rows)
+        gv = sum(int(g["video_rows"].shape[0]) for g in guides)
+        bs.num_condition_video_rows = full - gv
+        self.set_block_state(state, bs)
+        components, state = orig_cond_call(self, components, state)
+        bs = self.get_block_state(state)
+        dev = bs.condition_rows.device
+        bs.condition_rows = torch.cat(
+            [bs.condition_rows]
+            + [g["video_rows"].to(dev) for g in guides])
+        bs.num_condition_video_rows = full
+        self.set_block_state(state, bs)
+        return components, state
+
+    CondStep.__call__ = _cond_call
+
+    # fl2va 链注入点②：引导音频行前置于 audio_latents（FL2VA 原步骤只拼
+    # 视频侧 condition_rows，音频行不动——在这里补上）
+    FLStep = _bd.MiniMaxH3FL2VAPrepareLatentsStep
+    orig_fl_call = FLStep.__call__
+
+    def _fl_call(self, components, state):
+        components, state = orig_fl_call(self, components, state)
+        guides = getattr(components, "_h3_guides", None)
+        if not guides:
+            return components, state
+        arows = [g["audio_rows"] for g in guides
+                 if g.get("audio_rows") is not None]
+        if not arows:
+            return components, state
+        bs = self.get_block_state(state)
+        bs.audio_latents = torch.cat(
+            [a.to(bs.audio_latents.device) for a in arows]
+            + [bs.audio_latents])
+        self.set_block_state(state, bs)
+        return components, state
+
+    FLStep.__call__ = _fl_call
+
+    _GUIDE_PATCHED = True
+    print("[minimax-h3] Add Guide patches 已安装（布局/注入 5 处）", flush=True)
+
+
 def _sz_path(p):
     """文件/目录体积（目录递归 walk）。"""
     if os.path.isdir(p):
@@ -1857,7 +2316,8 @@ def register(registry):
                      inpaint_soft, inpaint_lock, inpaint_aug, inpaint_native,
                      inpaint_init, mask_schedule, window_start, window_end,
                      mask_threshold, mask_smooth, mask_feather,
-                     sampler, eta, out_keys, op_name="minimax.h3.gen"):
+                     sampler, eta, out_keys, op_name="minimax.h3.gen",
+                     guide_video=None, guide_frame_idx=0):
         """采样公共体（gen/sample 共享）：ref 校验 → inpaint 准备 → 帧数对齐
         → pipe 执行（er_sde / inpaint hook）→ 返回 (out, seed, aligned)。"""
         import random
@@ -1962,6 +2422,31 @@ def register(registry):
         if int(width) > 0:
             kwargs["width"] = int(width)
 
+        # Add Guide（长视频续写）：上一段尾 22 帧画面+音轨锚定到本段开头。
+        # 与 references 互斥（ref2va 链布局是另一套，v1 不支持）；与 inpaint
+        # 暂不支持叠加（v1 单变量纪律——inpaint hook 的行偏移逻辑与引导
+        # 条件行的组合未验证）。
+        guides = None
+        if guide_video is not None:
+            if refs:
+                raise ValueError(
+                    f"{op_name}: guide_video 与 references 互斥"
+                    "（ref2va 链无引导布局）")
+            if inpaint_ctx is not None:
+                raise ValueError(
+                    f"{op_name}: guide_video 与 inpaint 暂不支持叠加（v1）")
+            _ensure_guide_patches()
+            # 同 inpaint 的 mmgp 默认设备污染防御（encode 路径会建张量）
+            torch.set_default_device("cpu")
+            guides, g_h, g_w = _prepare_guides(
+                pipe, guide_video, guide_frame_idx, aligned,
+                height, width, seed, op_name)
+            pipe._h3_guides = guides
+            # 画布未显式给定时跟随引导视频尺寸（续写场景 = 源视频画布）；
+            # 显式给定时引导已被 resize 到该画布（_prepare_guides 内）
+            if not (int(height) > 0 and int(width) > 0):
+                kwargs["height"], kwargs["width"] = g_h, g_w
+
         job = execution.current()
         if job is not None:
             job.set_progress(0, 3)  # 粗粒度阶段：encode/denoise/decode
@@ -1993,6 +2478,8 @@ def register(registry):
         finally:
             if anc is not None:
                 anc[0].step = anc[1]  # 恢复确定性 scheduler.step
+            if guides is not None:
+                pipe._h3_guides = None  # 引导 stash 用完即清（异常也不残留）
         if execution.check_cancelled is not None:
             execution.check_cancelled()
         return out, seed, aligned
@@ -2326,6 +2813,7 @@ def register(registry):
         inputs={"model": "MODEL", "cond": "COND",
                 "image": "IMAGE", "last_image": "IMAGE",
                 "references": "STRING",
+                "guide_video": "VIDEO", "guide_frame_idx": "INT",
                 "inpaint_video": "VIDEO", "inpaint_mask": "VIDEO",
                 "inpaint_soft": "FLOAT", "inpaint_lock": "FLOAT",
                 "inpaint_aug": "FLOAT", "inpaint_native": "INT",
@@ -2344,11 +2832,16 @@ def register(registry):
                     "h3-text-encode）。输出 latent 接 minimax.h3.decode；"
                     "复用同一 cond 多次采样时省掉重复编码与重复解码路径。"
                     "fl2va/t2va/ref2va/inpaint 全部支持（参数与 gen 同口径）。"
-                    "分钟级任务，请经 POST /jobs 异步执行")
+                    "分钟级任务，请经 POST /jobs 异步执行。"
+                    "guide_video（Add Guide，长视频续写）：把上一段尾 22 帧画面"
+                    "+0.917s 音轨锚定到本段 frame_idx（默认 0=开头），运动惯性"
+                    "与音轨语义连续，拼接时裁掉本段前 22 帧即可（ComfyUI "
+                    "MiniMaxH3AddGuide 移植；与 references/inpaint 互斥）")
     def _op_sample(model, cond=None, image=None, last_image=None,
                    num_frames=125,
                    seed=-1, steps=4, preview_every=0, references="",
-                   height=0, width=0, inpaint_video=None, inpaint_mask=None,
+                   height=0, width=0, guide_video=None, guide_frame_idx=0,
+                   inpaint_video=None, inpaint_mask=None,
                    inpaint_soft=1.0, inpaint_lock=0.0, inpaint_aug=0.999,
                    inpaint_native=0, inpaint_init=1.0,
                    mask_schedule="linear", window_start=0.0, window_end=1.0,
@@ -2367,7 +2860,8 @@ def register(registry):
                 inpaint_init, mask_schedule, window_start, window_end,
                 mask_threshold, mask_smooth, mask_feather, sampler, eta,
                 out_keys=["latents", "audio_latents"],
-                op_name="minimax.h3.sample")
+                op_name="minimax.h3.sample",
+                guide_video=guide_video, guide_frame_idx=guide_frame_idx)
         finally:
             restore()
 

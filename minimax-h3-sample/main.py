@@ -52,6 +52,13 @@ def main():
               flush=True)
     if refs.strip():
         inputs["references"] = refs
+    guide_id = param("guide_video", "")
+    if guide_id:
+        # Add Guide 长视频续写：上一段尾 22 帧+音轨锚定到本段 frame_idx
+        if refs.strip():
+            raise RuntimeError("guide_video 与 references 互斥（ref2va 链无引导布局）")
+        inputs["guide_video"] = ref(guide_id)
+        inputs["guide_frame_idx"] = param("guide_frame_idx", 0, int)
     ipv = param("inpaint_video", "")
     ipm = param("inpaint_mask", "")
     if ipv or ipm:
@@ -75,9 +82,12 @@ def main():
     inputs["eta"] = float(param("eta", "1.0") or "1.0")
     mode = ("inpaint" if (ipv and ipm)
             else "ref2va" if refs.strip()
+            else "guide" if guide_id
             else ("fl2va" if (image_id or last_id) else "t2va"))
     print(f"[minimax-h3-sample] mode={mode} frames={inputs['num_frames']} "
-          f"steps={inputs['steps']} seed={inputs['seed']}", flush=True)
+          f"steps={inputs['steps']} seed={inputs['seed']}"
+          + (f" guide@{inputs.get('guide_frame_idx', 0)}" if guide_id else ""),
+          flush=True)
 
     t0 = time.time()
     jid = submit_job(url, {"name": "minimax.h3.sample", "inputs": inputs}, tok)

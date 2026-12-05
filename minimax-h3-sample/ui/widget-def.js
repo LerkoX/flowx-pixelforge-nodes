@@ -8,6 +8,8 @@ const WIDGET_SPEC = {
     { key: 'image', label: '首帧 IMAGE 对象 ID（image，可空）', kind: 'text', mono: true },
     { key: 'last_image', label: '末帧 IMAGE 对象 ID（last_image，可空）', kind: 'text', mono: true },
     { key: 'references', label: 'ref2va 参考列表 JSON（与首尾帧互斥）', kind: 'text', mono: true },
+    { key: 'guide_video', label: '引导视频（Add Guide 续写：尾 22 帧+音轨）', kind: 'text', mono: true },
+    { key: 'guide_frame_idx', label: '引导锚点帧（0=开头，负值倒数）', kind: 'text', default: 0, advanced: true },
     { key: 'inpaint_video', label: 'inpaint 源视频（可空，inpaint/V2V）', kind: 'text', mono: true },
     { key: 'inpaint_mask', label: 'inpaint 遮罩视频（可空）', kind: 'text', mono: true },
     { key: 'num_frames', label: '帧数（125 帧 @24fps ≈ 5.2s）', kind: 'text', default: 125 },

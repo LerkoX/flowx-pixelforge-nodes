@@ -65,7 +65,7 @@ Comfy-Org 发布时已固定，ComfyUI 原生即此路径）；
 同 seed 逐字节一致验证，只能用 PSNR + 人眼 + 锐度/闪烁对比。
 """
 
-OP_VERSION = "b76abdf8588d"
+OP_VERSION = "32ffc7950219"
 OP_FAMILY = "minimax_h3"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -2431,7 +2431,7 @@ def register(registry):
             ps = torch.tensor(pipe.pixel_std, device=device).view(1, -1, 1, 1, 1)
             video = (video.float() * ps + pm).clamp(0, 1)
             frames_b = pipe.video_processor.postprocess_video(
-                video, output_type="np")
+                video, output_type="pil")
             if job is not None:
                 job.set_progress(1, 2)
             # 音频解码（= MiniMaxH3AudioDecodeStep 逐行口径）：

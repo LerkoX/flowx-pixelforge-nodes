@@ -53,15 +53,19 @@ Comfy-Org 发布时已固定，ComfyUI 原生即此路径）；
 - minimax.h3.encode(model, prompt, image?, last_image?, references?, h, w) → COND
   （按图/参考自动分派 t2va/fl2va/ref2va；复用 diffusers 的 before_encode +
    text_encoder block，不自己复刻 token/vision 拼接）
-- minimax.h3.gen(model, cond?, prompt?, ...) → VIDEO（frames+fps+audio，
-  音轨随 encode_mp4 mux 进 mp4）+ seed；分钟级任务走 POST /jobs
+- minimax.h3.sample(model, cond, ...) → LATENT（gen 的拆分段：采样循环，
+  音视频联合 latent 不解码）+ seed
+- minimax.h3.decode(model, latent) → VIDEO（gen 的拆分段：双 VAE 解码
+  + ImageNet 反归一化 + 32kHz 立体声）+ seed
+  两个算子共享 _cond_apply（cond 校验/应用/恢复）与 _gen_execute
+  （ref 校验/inpaint 准备/帧数对齐/pipe 执行）；分钟级任务走 POST /jobs
 
 投影 TE（te_load 的 te_proj 参数，默认关）：Qwen3-VL-4B + ClipProj 投影矩阵
 冒充 32B（27GB→3.6GB）。**原理性近似**（发布方 cos_test 0.81）——不能用
 同 seed 逐字节一致验证，只能用 PSNR + 人眼 + 锐度/闪烁对比。
 """
 
-OP_VERSION = "a578b7e03cc9"
+OP_VERSION = "b76abdf8588d"
 OP_FAMILY = "minimax_h3"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -1662,6 +1666,338 @@ def _arm_offload(module, device, offload, name):
 
 
 def register(registry):
+    def _cond_apply(pipe, cond, references, image, last_image, height, width,
+                    op_name="minimax.h3.gen"):
+        """cond 校验 + 应用（预编码 / Viggle 冻结文本），返回 (prompt, restore_fn)。
+
+        cond 是 h3-text-encode 的唯一产物——gen/sample 自身不再带编码路径
+        （职责拆分：编码=encode，采样=gen/sample，解码=gen/decode）。
+        restore_fn 必须在 finally 里调用（恢复 text_encoder 与冻结类补丁，
+        异常也不能残留——否则后续执行会拿上一轮的 embeds 当条件）。
+        """
+        import collections as _cl
+
+        import torch
+
+        if cond is None:
+            raise ValueError(
+                f"{op_name}: cond 必填（接 h3-text-encode 的 cond 输出；"
+                "编码职责已从本算子移除）")
+        if not isinstance(cond, dict) or cond.get("kind") != "h3":
+            raise ValueError(
+                f"{op_name}: cond 不是 h3 编码产物"
+                "（须来自 minimax.h3.encode）")
+        cmode = cond.get("mode")
+        if cmode == "ref2va" and not references:
+            raise ValueError(
+                f"{op_name}: cond 是 ref2va 编码，本次未给 references")
+        if cmode == "fl2va" and image is None and last_image is None:
+            raise ValueError(
+                f"{op_name}: cond 是 fl2va 编码，本次未给 image/last_image")
+        for _k, _gv in (("height", height), ("width", width)):
+            _cv, _gv = int(cond.get(_k) or 0), int(_gv or 0)
+            if _cv and _gv and _cv != _gv:
+                raise ValueError(
+                    f"{op_name}: cond 的 {_k}={_cv} 与本次 {_k}={_gv} 不一致"
+                    "（keyframe 的 vision token 数会变，条件失效）")
+        prompt = cond.get("prompt") or ""
+        if not prompt:
+            raise ValueError(f"{op_name}: cond 缺 prompt 原文")
+        _ensure_exec_device_robust()
+        restore_te = pipe.text_encoder
+        restore_frozen = None
+        if cond.get("frozen"):
+            # **冻结文本（Viggle-Animate，2026-11-24）**：ref2va 文本
+            # 编码块会把参考像素过 Qwen3-VL 视觉编码器拼进呈现（124 帧
+            # 视频参考直接 OOM，且与 Viggle finetune 训练分布不符——
+            # 训练时参考只以 VAE latent 行进入 transformer，文本侧是
+            # 固定 362 token）。类级补丁绕过整个块：prompt_embeds/tags
+            # 直接用冻结文件。参考的 VAE 编码在独立的
+            # Ref2VAReferenceEncoderStep 照常运行。
+            from diffusers.modular_pipelines.minimax_h3.encoders import (
+                MiniMaxH3Ref2VATextEncoderStep)
+            _fz_emb = cond["prompt_embeds"]
+            _fz_tag = cond.get("text_token_tags")
+            _orig_step_call = MiniMaxH3Ref2VATextEncoderStep.__call__
+
+            def _frozen_step_call(self, components, state,
+                                  _e=_fz_emb, _t=_fz_tag):
+                bs = self.get_block_state(state)
+                # 与正常路径同口径：embeds 搬到执行设备 + conditioner
+                # dtype（exec 2046 的 mat1 cpu/cuda 冲突教训）
+                _dev = getattr(components, "_execution_device", "cpu")
+                _dt = components.text_encoder.dtype
+                bs.prompt_embeds = _e.to(device=_dev, dtype=_dt)
+                bs.text_token_tags = (
+                    _t if _t is not None else
+                    torch.ones(_e.shape[-2], dtype=torch.long))
+                self.set_block_state(state, bs)
+                return components, state
+
+            MiniMaxH3Ref2VATextEncoderStep.__call__ = _frozen_step_call
+            # 参考 VAE 编码的官方 fp32 路径在长视频参考下必 OOM
+            # （exec 2049：124 帧驱动视频 encode_vae_condition 峰值
+            # ~13G+）。换 bf16 变体——与 inpaint 的 exec 1953 同款
+            # 修复：官方收尾本就 round fp16，数值口径不变。
+            from diffusers.modular_pipelines.minimax_h3 import (
+                encoders as _h3_enc_mod)
+            _orig_evc = _h3_enc_mod.encode_vae_condition
+
+            def _evc_bf16(vae, pixels, pixel_mean, pixel_std,
+                          encode_seed=42):
+                latents_mean = torch.tensor(
+                    vae.config.latents_mean).view(1, -1, 1, 1, 1)
+                latents_std = torch.tensor(
+                    vae.config.latents_std).view(1, -1, 1, 1, 1)
+                pixel_mean = torch.tensor(
+                    pixel_mean, device=pixels.device).view(1, -1, 1, 1, 1)
+                pixel_std = torch.tensor(
+                    pixel_std, device=pixels.device).view(1, -1, 1, 1, 1)
+                pixels = ((pixels.to(torch.bfloat16).div(255.0)
+                           - pixel_mean.to(torch.bfloat16))
+                          / pixel_std.to(torch.bfloat16))
+                print(f"[minimax-h3] ref encode 输入 "
+                      f"{tuple(pixels.shape)} {pixels.dtype}，编码前 "
+                      f"alloc={torch.cuda.memory_allocated() / 2**30:.2f}G "
+                      f"reserved={torch.cuda.memory_reserved() / 2**30:.2f}G",
+                      flush=True)
+                with torch.no_grad():
+                    # exec 2056 实锤：缺 no_grad 时逐 chunk 中间激活
+                    # 被梯度图挂住累积 → 15G 平台 → 尾 chunk OOM
+                    posterior = vae.encode(pixels, return_dict=False)[0]
+                    latents = posterior.sample(
+                        generator=torch.Generator().manual_seed(
+                            encode_seed))
+                latents = latents.to(torch.float16).float().cpu()
+                return (latents - latents_mean) / latents_std
+
+            _h3_enc_mod.encode_vae_condition = _evc_bf16
+            # 参考编码步外包 empty_cache（exec 2054 实锤：pipe 内
+            # 参考编码撞上碎片化 reserved 池，23.3G OOM——inpaint 的
+            # 同款编码在 empty_cache 后 6.5G 基线可过）
+            from diffusers.modular_pipelines.minimax_h3.encoders import (
+                MiniMaxH3Ref2VAReferenceEncoderStep)
+            _orig_refenc_call = (
+                MiniMaxH3Ref2VAReferenceEncoderStep.__call__)
+
+            def _refenc_call_cached(self, components, state):
+                torch.cuda.empty_cache()
+                try:
+                    return _orig_refenc_call(self, components, state)
+                finally:
+                    torch.cuda.empty_cache()
+
+            MiniMaxH3Ref2VAReferenceEncoderStep.__call__ = (
+                _refenc_call_cached)
+            # **画布口径对齐 Viggle 训练布局**（exec 2049~2057 连串
+            # OOM 的总根因）：diffusers setup 把参考视频归一到**发布
+            # 画布**（短边 768 / max_pixels 768×1344；图 2048 短边），
+            # 768×1344×124 帧的 VAE encode 在 24G 卡结构性必爆。
+            # Viggle（ComfyUI）训练时参考嵌在**目标画布短边**上——
+            # 按目标尺寸覆盖三配置，显存与训练分布双赢。
+            _th, _tw = int(height or 0), int(width or 0)
+            _cfg_backup = {}
+            if _th and _tw:
+                _se = min(_th, _tw)
+                for _ck, _cv in (
+                        ("canvas_short_edge", _se),
+                        ("canvas_max_pixels", _th * _tw),
+                        ("reference_image_short_edge", _se)):
+                    try:
+                        _cfg_backup[_ck] = pipe.config.get(_ck)
+                    except Exception:
+                        _cfg_backup[_ck] = getattr(pipe.config, _ck, None)
+                    # FrozenDict 双重存储（dict 项 + 实例属性），
+                    # setup 走的是属性访问——两处都必须直接绕过
+                    # __setitem__/__setattr__ 的 frozen 检查写
+                    _cl.OrderedDict.__setitem__(pipe.config, _ck, _cv)
+                    object.__setattr__(pipe.config, _ck, _cv)
+                print(f"[minimax-h3] 参考画布对齐目标：短边 {_se} "
+                      f"max_pixels {_th * _tw}（Viggle 布局）", flush=True)
+
+            def _restore_frozen():
+                try:
+                    from diffusers.modular_pipelines.minimax_h3.encoders \
+                        import MiniMaxH3Ref2VATextEncoderStep
+                    MiniMaxH3Ref2VATextEncoderStep.__call__ = _orig_step_call
+                    from diffusers.modular_pipelines.minimax_h3 import (
+                        encoders as _h3_enc_mod2)
+                    _h3_enc_mod2.encode_vae_condition = _orig_evc
+                    MiniMaxH3Ref2VAReferenceEncoderStep.__call__ = (
+                        _orig_refenc_call)
+                    for _ck, _cv in _cfg_backup.items():
+                        if _cv is None:
+                            continue
+                        _cl.OrderedDict.__setitem__(pipe.config, _ck, _cv)
+                        object.__setattr__(pipe.config, _ck, _cv)
+                except Exception:
+                    pass
+
+            restore_frozen = _restore_frozen
+            print(f"[minimax-h3] {op_name} 用冻结文本 cond（tokens="
+                  f"{cond.get('num_text_tokens')}，TE/呈现全跳过，"
+                  f"参考 VAE 编码 bf16）", flush=True)
+        else:
+            pipe.text_encoder = _PrecomputedTextEncoder(
+                cond["prompt_embeds"])
+            print(f"[minimax-h3] {op_name} 用预编码 cond（{cmode} "
+                  f"tokens={cond.get('num_text_tokens')}）", flush=True)
+
+        def _restore():
+            # 预编码 cond 的临时 text_encoder 必须恢复（异常也不能残留，
+            # 否则后续执行会拿上一轮的 embeds 当条件）
+            pipe.text_encoder = restore_te
+            if restore_frozen is not None:
+                restore_frozen()
+
+        return prompt, _restore
+
+    def _gen_execute(pipe, prompt, image, last_image, num_frames, seed, steps,
+                     references, height, width, inpaint_video, inpaint_mask,
+                     inpaint_soft, inpaint_lock, inpaint_aug, inpaint_native,
+                     inpaint_init, mask_schedule, window_start, window_end,
+                     mask_threshold, mask_smooth, mask_feather,
+                     sampler, eta, out_keys, op_name="minimax.h3.gen"):
+        """采样公共体（gen/sample 共享）：ref 校验 → inpaint 准备 → 帧数对齐
+        → pipe 执行（er_sde / inpaint hook）→ 返回 (out, seed, aligned)。"""
+        import random
+
+        import torch
+        from diffusers.modular_pipelines.minimax_h3.modular_pipeline import (
+            align_num_frames)
+
+        # ref2va：references JSON 列表 [{'type':'image|video|audio','id':'<对象id>'}]
+        # —— 与 image/last_image 互斥（官方 Auto blocks 的分流优先级是
+        # references > keyframes > 纯文本）
+        refs = _build_references(references) if references else None
+        if refs and (image is not None or last_image is not None):
+            raise ValueError(
+                f"{op_name}: references 与 image/last_image 互斥"
+                "（ref2va 与 fl2va 是两个 checkpoint 分区）")
+        if refs and getattr(pipe, "transformer_ref", None) is None:
+            raise ValueError(
+                f"{op_name}: 当前模型不是 ref2va 装配"
+                "（load 时 transformer 需选 *_ref2va_* 权重）")
+
+        # 局部编辑（人物替换）：源视频 latent + SAM 遮罩 → denoise 每步
+        # 遮罩外拉回源轨迹（Relay denoise-mask 语义）。尺寸/帧数必须与
+        # 生成参数一致（hook 首次调用时校验行数）。
+        # 只给 inpaint_video 不给遮罩 = **全帧二次采样（V2V）**：遮罩
+        # 按全白处理，配合 inpaint_soft + mask_schedule=const 控制重绘
+        # 强度——无裁切/贴回接缝，治 FaceFix 裁片方案的边界闪动。
+        inpaint_ctx = None
+        if inpaint_video is not None:
+            # **mmgp 默认设备污染（2026-11-21 三连崩根因实锤）**：
+            # Kontext 的 mmgp profile 结束时 torch.set_default_device(
+            # 'cuda')（offload.py:3920，故意保留）→ 进程内后续所有
+            # torch.tensor(list)（无 device 参数）产出 cuda tensor——
+            # 官方 encode_vae_condition 的 latents_mean 因此变 cuda，
+            # 与 .cpu() 的 latents 相减报 "two devices"（1950/1952/1954
+            # 三连）。H3 自己的 tensor 创建全带显式 device，恢复 cpu 安全。
+            torch.set_default_device("cpu")
+            # **官方 encode_vae_condition 同款坑（exec 1953 完整栈实锤）**：
+            # diffusers 在某些加载路径把 vae.config.latents_mean/std 物化
+            # 成 cuda buffer（VAE 常驻 cuda），官方 `torch.tensor(config.
+            # latents_mean)` 保留 cuda → 与 .cpu() 后的 latents 相减报
+            # "two devices cuda:0 and cpu"。钉回 list（幂等）。
+            def _to_float_list(_v, _name):
+                if isinstance(_v, torch.Tensor):
+                    return _v.detach().cpu().tolist(), "tensor"
+                if isinstance(_v, (list, tuple)):
+                    out, dirty = [], False
+                    for _x in _v:
+                        if isinstance(_x, torch.Tensor):
+                            out.append(float(_x.detach().cpu()))
+                            dirty = True
+                        else:
+                            out.append(float(_x))
+                    if dirty:
+                        return out, "list-of-tensor"
+                return _v, None
+            for _attr in ("latents_mean", "latents_std"):
+                _v = getattr(pipe.vae.config, _attr, None)
+                _nv, _kind = _to_float_list(_v, _attr)
+                if _kind:
+                    setattr(pipe.vae.config, _attr, _nv)
+                    print(f"[minimax-h3] vae.config.{_attr} 钉回 float list"
+                          f"（原为 {_kind}）", flush=True)
+                else:
+                    print(f"[minimax-h3] vae.config.{_attr} 类型 "
+                          f"{type(_v).__name__}（无需修）", flush=True)
+            inpaint_ctx = _prepare_inpaint(
+                pipe, inpaint_video, inpaint_mask,
+                soft_alpha=inpaint_soft, lock_ratio=inpaint_lock,
+                num_steps=int(steps), cond_aug=inpaint_aug,
+                mask_schedule=mask_schedule, window_start=window_start,
+                window_end=window_end, mask_threshold=mask_threshold,
+                mask_smooth=mask_smooth, mask_feather=mask_feather,
+                native=inpaint_native, init_strength=inpaint_init)
+
+        seed = seed if seed >= 0 else random.randint(0, 2**32 - 1)
+        gen = torch.Generator(device="cpu").manual_seed(seed)
+
+        # 帧数对齐（17n+5，视频 VAE 的 chunk 契约；5~15 秒 = 125~365 帧）
+        aligned = align_num_frames(int(num_frames), 17, 5)
+        if aligned != num_frames:
+            print(f"[minimax-h3] num_frames {num_frames} -> {aligned}"
+                  "（17n+5 对齐）", flush=True)
+        secs = aligned / H3_FPS
+        if not (pipe.min_duration - 1e-6 <= secs <=
+                pipe.max_duration + 1e-6):
+            raise ValueError(
+                f"{op_name}: 时长 {secs:.1f}s 超出 H3 范围 "
+                f"[{pipe.min_duration:g}, {pipe.max_duration:g}] 秒")
+
+        kwargs = {"prompt": prompt, "num_frames": aligned,
+                  "num_inference_steps": int(steps), "generator": gen}
+        if refs:
+            kwargs["references"] = refs
+        if image is not None:
+            kwargs["image"] = image
+        if last_image is not None:
+            kwargs["last_image"] = last_image
+        # 画布自定义（0=官方默认 16:9 768p；须 32 的倍数，总量 ≤ 768×1344）
+        if int(height) > 0:
+            kwargs["height"] = int(height)
+        if int(width) > 0:
+            kwargs["width"] = int(width)
+
+        job = execution.current()
+        if job is not None:
+            job.set_progress(0, 3)  # 粗粒度阶段：encode/denoise/decode
+
+        if execution.check_cancelled is not None:
+            execution.check_cancelled()
+        # er_sde（ComfyUI 官方人物替换配方的采样器）：把视频 scheduler
+        # 的 step 换成 ancestral 版本（末步自动退化为 Euler）。
+        sampler = str(sampler or "euler").lower()
+        anc = None
+        if sampler in ("er_sde", "ancestral", "euler_ancestral"):
+            anc = _install_ancestral_step(pipe, eta=float(eta))
+            print(f"[minimax-h3] sampler=er_sde eta={float(eta):g}（视频路，"
+                  f"音频保持确定性）", flush=True)
+        try:
+            if inpaint_ctx is not None:
+                hook = _InpaintHook(inpaint_ctx).install()
+                try:
+                    out = pipe(output=out_keys, **kwargs)
+                finally:
+                    hook.restore()
+            else:
+                out = pipe(output=out_keys, **kwargs)
+        except Exception:
+            import traceback as _tb
+            print(f"[minimax-h3] {op_name} 异常完整栈：" + chr(10)
+                  + _tb.format_exc(), flush=True)
+            raise
+        finally:
+            if anc is not None:
+                anc[0].step = anc[1]  # 恢复确定性 scheduler.step
+        if execution.check_cancelled is not None:
+            execution.check_cancelled()
+        return out, seed, aligned
+
+
     import os as _os
 
     registry = _VersionedRegistry(registry, OP_VERSION)
@@ -1986,8 +2322,8 @@ def register(registry):
 
 
     @registry.register(
-        "minimax.h3.gen",
-        inputs={"model": "MODEL", "cond": "COND", "prompt": "STRING",
+        "minimax.h3.sample",
+        inputs={"model": "MODEL", "cond": "COND",
                 "image": "IMAGE", "last_image": "IMAGE",
                 "references": "STRING",
                 "inpaint_video": "VIDEO", "inpaint_mask": "VIDEO",
@@ -2002,351 +2338,120 @@ def register(registry):
                 "height": "INT", "width": "INT",
                 "sampler": "STRING", "eta": "FLOAT",
                 "preview_every": "INT"},
-        outputs={"video": "VIDEO", "seed": "INT"},
-        description="MiniMax-H3 生成：fl2va（首/末帧）或 t2va（纯文本）或 "
-                    "ref2va（references JSON：图/视频/音频参考列表，上限 "
-                    "9图+3视频+3音频，prompt 里用 <Picture 1> 等点名）→ "
-                    "联合视频+音频。**建议接 h3-text-encode 的 cond**（同一 prompt "
-                    "多次生成可复用编码）；不接 cond 时按 prompt 现场编码（旧路径）。"
-                    "guidance-distilled 无负提示/cfg；24fps 固定，"
-                    "num_frames 自动对齐 17n+5（5~15s）。输出 VIDEO 含 32kHz "
-                    "立体声音轨（encode_mp4 时 mux 进 mp4）。分钟级任务，"
-                    "请经 POST /jobs 异步执行")
-    def _op_gen(model, cond=None, prompt="", image=None, last_image=None,
-                num_frames=125,
-                seed=-1, steps=4, preview_every=0, references="",
-                height=0, width=0, inpaint_video=None, inpaint_mask=None,
-                inpaint_soft=1.0, inpaint_lock=0.0, inpaint_aug=0.999,
-                inpaint_native=0, inpaint_init=1.0,
-                mask_schedule="linear", window_start=0.0, window_end=1.0,
-                mask_threshold=0.5, mask_smooth=3, mask_feather=0,
-                sampler="euler", eta=1.0):
-        import random
-
-        import torch
-        from diffusers.modular_pipelines.minimax_h3.modular_pipeline import (
-            align_num_frames)
-
+        outputs={"latent": "LATENT", "seed": "INT"},
+        description="MiniMax-H3 采样（gen 的拆分段）：编码条件 → 去噪循环 → "
+                    "音视频联合 LATENT（不解码）。**cond 必填**（接 "
+                    "h3-text-encode）。输出 latent 接 minimax.h3.decode；"
+                    "复用同一 cond 多次采样时省掉重复编码与重复解码路径。"
+                    "fl2va/t2va/ref2va/inpaint 全部支持（参数与 gen 同口径）。"
+                    "分钟级任务，请经 POST /jobs 异步执行")
+    def _op_sample(model, cond=None, image=None, last_image=None,
+                   num_frames=125,
+                   seed=-1, steps=4, preview_every=0, references="",
+                   height=0, width=0, inpaint_video=None, inpaint_mask=None,
+                   inpaint_soft=1.0, inpaint_lock=0.0, inpaint_aug=0.999,
+                   inpaint_native=0, inpaint_init=1.0,
+                   mask_schedule="linear", window_start=0.0, window_end=1.0,
+                   mask_threshold=0.5, mask_smooth=3, mask_feather=0,
+                   sampler="euler", eta=1.0):
         pipe = model
-        # COND 优先（h3-text-encode 节点的产物）：短路编码，直接用预计算的
-        # prompt_embeds。实现上把 pipe 的 text_encoder 临时换成
-        # _PrecomputedTextEncoder —— 这样 diffusers 的 text_encoder block 照常
-        # 跑（token/vision 拼接、fl2va/ref2va 分流一行不改），只是最末端不调模型。
-        restore_te = None
-        if cond is not None:
-            if not isinstance(cond, dict) or cond.get("kind") != "h3":
-                raise ValueError(
-                    "minimax.h3.gen: cond 不是 h3 编码产物"
-                    "（须来自 minimax.h3.encode）")
-            cmode = cond.get("mode")
-            if cmode == "ref2va" and not references:
-                raise ValueError(
-                    "minimax.h3.gen: cond 是 ref2va 编码，本次未给 references")
-            if cmode == "fl2va" and image is None and last_image is None:
-                raise ValueError(
-                    "minimax.h3.gen: cond 是 fl2va 编码，本次未给 image/last_image")
-            for _k, _gv in (("height", height), ("width", width)):
-                _cv, _gv = int(cond.get(_k) or 0), int(_gv or 0)
-                if _cv and _gv and _cv != _gv:
-                    raise ValueError(
-                        f"minimax.h3.gen: cond 的 {_k}={_cv} 与本次 {_k}={_gv} "
-                        "不一致（keyframe 的 vision token 数会变，条件失效）")
-            prompt = prompt or cond.get("prompt") or ""
-            if not prompt:
-                raise ValueError("minimax.h3.gen: cond 缺 prompt 原文")
-            _ensure_exec_device_robust()
-            restore_te = pipe.text_encoder
-            if cond.get("frozen"):
-                # **冻结文本（Viggle-Animate，2026-11-24）**：ref2va 文本
-                # 编码块会把参考像素过 Qwen3-VL 视觉编码器拼进呈现（124 帧
-                # 视频参考直接 OOM，且与 Viggle finetune 训练分布不符——
-                # 训练时参考只以 VAE latent 行进入 transformer，文本侧是
-                # 固定 362 token）。类级补丁绕过整个块：prompt_embeds/tags
-                # 直接用冻结文件。参考的 VAE 编码在独立的
-                # Ref2VAReferenceEncoderStep 照常运行。
-                from diffusers.modular_pipelines.minimax_h3.encoders import (
-                    MiniMaxH3Ref2VATextEncoderStep)
-                _fz_emb = cond["prompt_embeds"]
-                _fz_tag = cond.get("text_token_tags")
-                _orig_step_call = MiniMaxH3Ref2VATextEncoderStep.__call__
+        prompt, restore = _cond_apply(pipe, cond, references, image,
+                                      last_image, height, width,
+                                      op_name="minimax.h3.sample")
+        t0 = time.time()
+        try:
+            out, seed, aligned = _gen_execute(
+                pipe, prompt, image, last_image, num_frames, seed, steps,
+                references, height, width, inpaint_video, inpaint_mask,
+                inpaint_soft, inpaint_lock, inpaint_aug, inpaint_native,
+                inpaint_init, mask_schedule, window_start, window_end,
+                mask_threshold, mask_smooth, mask_feather, sampler, eta,
+                out_keys=["latents", "audio_latents"],
+                op_name="minimax.h3.sample")
+        finally:
+            restore()
 
-                def _frozen_step_call(self, components, state,
-                                      _e=_fz_emb, _t=_fz_tag):
-                    bs = self.get_block_state(state)
-                    # 与正常路径同口径：embeds 搬到执行设备 + conditioner
-                    # dtype（exec 2046 的 mat1 cpu/cuda 冲突教训）
-                    _dev = getattr(components, "_execution_device", "cpu")
-                    _dt = components.text_encoder.dtype
-                    bs.prompt_embeds = _e.to(device=_dev, dtype=_dt)
-                    bs.text_token_tags = (
-                        _t if _t is not None else
-                        torch.ones(_e.shape[-2], dtype=torch.long))
-                    self.set_block_state(state, bs)
-                    return components, state
-
-                MiniMaxH3Ref2VATextEncoderStep.__call__ = _frozen_step_call
-                # 参考 VAE 编码的官方 fp32 路径在长视频参考下必 OOM
-                # （exec 2049：124 帧驱动视频 encode_vae_condition 峰值
-                # ~13G+）。换 bf16 变体——与 inpaint 的 exec 1953 同款
-                # 修复：官方收尾本就 round fp16，数值口径不变。
-                from diffusers.modular_pipelines.minimax_h3 import (
-                    encoders as _h3_enc_mod)
-                _orig_evc = _h3_enc_mod.encode_vae_condition
-
-                def _evc_bf16(vae, pixels, pixel_mean, pixel_std,
-                              encode_seed=42):
-                    latents_mean = torch.tensor(
-                        vae.config.latents_mean).view(1, -1, 1, 1, 1)
-                    latents_std = torch.tensor(
-                        vae.config.latents_std).view(1, -1, 1, 1, 1)
-                    pixel_mean = torch.tensor(
-                        pixel_mean, device=pixels.device).view(1, -1, 1, 1, 1)
-                    pixel_std = torch.tensor(
-                        pixel_std, device=pixels.device).view(1, -1, 1, 1, 1)
-                    pixels = ((pixels.to(torch.bfloat16).div(255.0)
-                               - pixel_mean.to(torch.bfloat16))
-                              / pixel_std.to(torch.bfloat16))
-                    print(f"[minimax-h3] ref encode 输入 "
-                          f"{tuple(pixels.shape)} {pixels.dtype}，编码前 "
-                          f"alloc={torch.cuda.memory_allocated() / 2**30:.2f}G "
-                          f"reserved={torch.cuda.memory_reserved() / 2**30:.2f}G",
-                          flush=True)
-                    with torch.no_grad():
-                        # exec 2056 实锤：缺 no_grad 时逐 chunk 中间激活
-                        # 被梯度图挂住累积 → 15G 平台 → 尾 chunk OOM
-                        posterior = vae.encode(pixels, return_dict=False)[0]
-                        latents = posterior.sample(
-                            generator=torch.Generator().manual_seed(
-                                encode_seed))
-                    latents = latents.to(torch.float16).float().cpu()
-                    return (latents - latents_mean) / latents_std
-
-                _h3_enc_mod.encode_vae_condition = _evc_bf16
-                # 参考编码步外包 empty_cache（exec 2054 实锤：pipe 内
-                # 参考编码撞上碎片化 reserved 池，23.3G OOM——inpaint 的
-                # 同款编码在 empty_cache 后 6.5G 基线可过）
-                from diffusers.modular_pipelines.minimax_h3.encoders import (
-                    MiniMaxH3Ref2VAReferenceEncoderStep)
-                _orig_refenc_call = (
-                    MiniMaxH3Ref2VAReferenceEncoderStep.__call__)
-
-                def _refenc_call_cached(self, components, state):
-                    torch.cuda.empty_cache()
-                    try:
-                        return _orig_refenc_call(self, components, state)
-                    finally:
-                        torch.cuda.empty_cache()
-
-                MiniMaxH3Ref2VAReferenceEncoderStep.__call__ = (
-                    _refenc_call_cached)
-                # **画布口径对齐 Viggle 训练布局**（exec 2049~2057 连串
-                # OOM 的总根因）：diffusers setup 把参考视频归一到**发布
-                # 画布**（短边 768 / max_pixels 768×1344；图 2048 短边），
-                # 768×1344×124 帧的 VAE encode 在 24G 卡结构性必爆。
-                # Viggle（ComfyUI）训练时参考嵌在**目标画布短边**上——
-                # 按目标尺寸覆盖三配置，显存与训练分布双赢。
-                _th, _tw = int(height or 0), int(width or 0)
-                _cfg_backup = {}
-                if _th and _tw:
-                    _se = min(_th, _tw)
-                    for _ck, _cv in (
-                            ("canvas_short_edge", _se),
-                            ("canvas_max_pixels", _th * _tw),
-                            ("reference_image_short_edge", _se)):
-                        try:
-                            _cfg_backup[_ck] = pipe.config.get(_ck)
-                        except Exception:
-                            _cfg_backup[_ck] = getattr(pipe.config, _ck, None)
-                        # FrozenDict 双重存储（dict 项 + 实例属性），
-                        # setup 走的是属性访问——两处都必须直接绕过
-                        # __setitem__/__setattr__ 的 frozen 检查写
-                        import collections as _cl
-                        _cl.OrderedDict.__setitem__(pipe.config, _ck, _cv)
-                        object.__setattr__(pipe.config, _ck, _cv)
-                    print(f"[minimax-h3] 参考画布对齐目标：短边 {_se} "
-                          f"max_pixels {_th * _tw}（Viggle 布局）", flush=True)
-                print(f"[minimax-h3] gen 用冻结文本 cond（tokens="
-                      f"{cond.get('num_text_tokens')}，TE/呈现全跳过，"
-                      f"参考 VAE 编码 bf16）", flush=True)
-            else:
-                pipe.text_encoder = _PrecomputedTextEncoder(
-                    cond["prompt_embeds"])
-                print(f"[minimax-h3] gen 用预编码 cond（{cmode} "
-                      f"tokens={cond.get('num_text_tokens')}）", flush=True)
-
-        if not prompt:
-            raise ValueError("minimax.h3.gen: prompt 必填（H3 是强文本引导模型）")
-
-        # ref2va：references JSON 列表 [{'type':'image|video|audio','id':'<对象id>'}]
-        # —— 与 image/last_image 互斥（官方 Auto blocks 的分流优先级是
-        # references > keyframes > 纯文本）
-        refs = _build_references(references) if references else None
-        if refs and (image is not None or last_image is not None):
-            raise ValueError(
-                "minimax.h3.gen: references 与 image/last_image 互斥"
-                "（ref2va 与 fl2va 是两个 checkpoint 分区）")
-        if refs and getattr(pipe, "transformer_ref", None) is None:
-            raise ValueError(
-                "minimax.h3.gen: 当前模型不是 ref2va 装配"
-                "（load 时 transformer 需选 *_ref2va_* 权重）")
-
-        # 局部编辑（人物替换）：源视频 latent + SAM 遮罩 → denoise 每步
-        # 遮罩外拉回源轨迹（Relay denoise-mask 语义）。尺寸/帧数必须与
-        # 生成参数一致（hook 首次调用时校验行数）。
-        # 只给 inpaint_video 不给遮罩 = **全帧二次采样（V2V）**：遮罩
-        # 按全白处理，配合 inpaint_soft + mask_schedule=const 控制重绘
-        # 强度——无裁切/贴回接缝，治 FaceFix 裁片方案的边界闪动。
-        if inpaint_mask is not None and inpaint_video is None:
-            raise ValueError(
-                "minimax.h3.gen: inpaint_mask 必须配合 inpaint_video 使用")
-        inpaint_ctx = None
-        if inpaint_video is not None:
-            # **mmgp 默认设备污染（2026-11-21 三连崩根因实锤）**：
-            # Kontext 的 mmgp profile 结束时 torch.set_default_device(
-            # 'cuda')（offload.py:3920，故意保留）→ 进程内后续所有
-            # torch.tensor(list)（无 device 参数）产出 cuda tensor——
-            # 官方 encode_vae_condition 的 latents_mean 因此变 cuda，
-            # 与 .cpu() 的 latents 相减报 "two devices"（1950/1952/1954
-            # 三连）。H3 自己的 tensor 创建全带显式 device，恢复 cpu 安全。
-            torch.set_default_device("cpu")
-            # **官方 encode_vae_condition 同款坑（exec 1953 完整栈实锤）**：
-            # diffusers 在某些加载路径把 vae.config.latents_mean/std 物化
-            # 成 cuda buffer（VAE 常驻 cuda），官方 `torch.tensor(config.
-            # latents_mean)` 保留 cuda → 与 .cpu() 后的 latents 相减报
-            # "two devices cuda:0 and cpu"。钉回 list（幂等）。
-            def _to_float_list(_v, _name):
-                if isinstance(_v, torch.Tensor):
-                    return _v.detach().cpu().tolist(), "tensor"
-                if isinstance(_v, (list, tuple)):
-                    out, dirty = [], False
-                    for _x in _v:
-                        if isinstance(_x, torch.Tensor):
-                            out.append(float(_x.detach().cpu()))
-                            dirty = True
-                        else:
-                            out.append(float(_x))
-                    if dirty:
-                        return out, "list-of-tensor"
-                return _v, None
-            for _attr in ("latents_mean", "latents_std"):
-                _v = getattr(pipe.vae.config, _attr, None)
-                _nv, _kind = _to_float_list(_v, _attr)
-                if _kind:
-                    setattr(pipe.vae.config, _attr, _nv)
-                    print(f"[minimax-h3] vae.config.{_attr} 钉回 float list"
-                          f"（原为 {_kind}）", flush=True)
-                else:
-                    print(f"[minimax-h3] vae.config.{_attr} 类型 "
-                          f"{type(_v).__name__}（无需修）", flush=True)
-            inpaint_ctx = _prepare_inpaint(
-                pipe, inpaint_video, inpaint_mask,
-                soft_alpha=inpaint_soft, lock_ratio=inpaint_lock,
-                num_steps=int(steps), cond_aug=inpaint_aug,
-                mask_schedule=mask_schedule, window_start=window_start,
-                window_end=window_end, mask_threshold=mask_threshold,
-                mask_smooth=mask_smooth, mask_feather=mask_feather,
-                native=inpaint_native, init_strength=inpaint_init)
-
-        seed = seed if seed >= 0 else random.randint(0, 2**32 - 1)
-        gen = torch.Generator(device="cpu").manual_seed(seed)
-
-        # 帧数对齐（17n+5，视频 VAE 的 chunk 契约；5~15 秒 = 125~365 帧）
-        aligned = align_num_frames(int(num_frames), 17, 5)
-        if aligned != num_frames:
-            print(f"[minimax-h3] num_frames {num_frames} -> {aligned}（17n+5 对齐）",
-                  flush=True)
-        secs = aligned / H3_FPS
-        if not (pipe.min_duration - 1e-6 <= secs <= pipe.max_duration + 1e-6):
-            raise ValueError(
-                f"minimax.h3.gen: 时长 {secs:.1f}s 超出 H3 范围 "
-                f"[{pipe.min_duration:g}, {pipe.max_duration:g}] 秒")
-
-        kwargs = {"prompt": prompt, "num_frames": aligned,
-                  "num_inference_steps": int(steps), "generator": gen}
-        if refs:
-            kwargs["references"] = refs
-        if image is not None:
-            kwargs["image"] = image
-        if last_image is not None:
-            kwargs["last_image"] = last_image
-        # 画布自定义（0=官方默认 16:9 768p；须 32 的倍数，总量 ≤ 768×1344）
-        if int(height) > 0:
-            kwargs["height"] = int(height)
-        if int(width) > 0:
-            kwargs["width"] = int(width)
-
+        lat = out["latents"].detach().cpu()
+        alat = out["audio_latents"].detach().cpu()
         job = execution.current()
         if job is not None:
-            job.set_progress(0, 3)  # 粗粒度阶段：encode/denoise/decode
-
-        t0 = time.time()
-        if execution.check_cancelled is not None:
-            execution.check_cancelled()
-        # er_sde（ComfyUI 官方人物替换配方的采样器）：把视频 scheduler
-        # 的 step 换成 ancestral 版本（末步自动退化为 Euler）。
-        sampler = str(sampler or "euler").lower()
-        anc = None
-        if sampler in ("er_sde", "ancestral", "euler_ancestral"):
-            anc = _install_ancestral_step(pipe, eta=float(eta))
-            print(f"[minimax-h3] sampler=er_sde eta={float(eta):g}（视频路，"
-                  f"音频保持确定性）", flush=True)
-        try:
-            if inpaint_ctx is not None:
-                hook = _InpaintHook(inpaint_ctx).install()
-                try:
-                    out = pipe(output=["videos", "audio", "sampling_rate"],
-                               **kwargs)
-                finally:
-                    hook.restore()
-            else:
-                out = pipe(output=["videos", "audio", "sampling_rate"], **kwargs)
-        except Exception:
-            import traceback as _tb
-            print("[minimax-h3] gen 异常完整栈：" + chr(10) + _tb.format_exc(),
-                  flush=True)
-            raise
-        finally:
-            # 预编码 cond 的临时 text_encoder 必须恢复（异常也不能残留，否则
-            # 后续执行会拿上一轮的 embeds 当条件）
-            if restore_te is not None:
-                pipe.text_encoder = restore_te
-            if cond is not None and cond.get("frozen"):
-                # 冻结文本的类级补丁恢复（同 restore_te 纪律）
-                try:
-                    from diffusers.modular_pipelines.minimax_h3.encoders import (
-                        MiniMaxH3Ref2VATextEncoderStep)
-                    MiniMaxH3Ref2VATextEncoderStep.__call__ = _orig_step_call
-                    from diffusers.modular_pipelines.minimax_h3 import (
-                        encoders as _h3_enc_mod2)
-                    _h3_enc_mod2.encode_vae_condition = _orig_evc
-                    MiniMaxH3Ref2VAReferenceEncoderStep.__call__ = (
-                        _orig_refenc_call)
-                    import collections as _cl2
-                    for _ck, _cv in _cfg_backup.items():
-                        if _cv is None:
-                            continue
-                        _cl2.OrderedDict.__setitem__(pipe.config, _ck, _cv)
-                        object.__setattr__(pipe.config, _ck, _cv)
-                except Exception:
-                    pass
-            if anc is not None:
-                anc[0].step = anc[1]  # 恢复确定性 scheduler.step
-        if execution.check_cancelled is not None:
-            execution.check_cancelled()
-
-        videos = out["videos"]
-        audio = out.get("audio")
-        sr = int(out.get("sampling_rate") or 32000)
-        frames = videos[0] if isinstance(videos, (list, tuple)) and videos and \
-            isinstance(videos[0], (list, tuple)) else videos
-        if job is not None:
             job.set_progress(3, 3)
+        latent_obj = {
+            "kind": "h3_latent",
+            "latents": lat,
+            "audio_latents": alat,
+            "fps": H3_FPS,
+            "seed": seed,
+            "height": int(height or 0),
+            "width": int(width or 0),
+            "num_frames": aligned,
+        }
+        print(f"[minimax-h3] sample done in {time.time()-t0:.1f}s "
+              f"latents={tuple(lat.shape)} audio_latents={tuple(alat.shape)} "
+              f"seed={seed}", flush=True)
+        return {"latent": latent_obj, "seed": seed}
 
-        video_obj = {"frames": list(frames), "fps": H3_FPS}
-        if audio is not None:
-            video_obj["audio"] = audio
-            video_obj["sample_rate"] = sr
-        print(f"[minimax-h3] gen done in {time.time()-t0:.1f}s "
-              f"frames={len(video_obj['frames'])} audio="
-              f"{'yes' if audio is not None else 'no'} seed={seed}", flush=True)
-        return {"video": video_obj, "seed": seed}
+    @registry.register(
+        "minimax.h3.decode",
+        inputs={"model": "MODEL", "latent": "LATENT"},
+        outputs={"video": "VIDEO", "seed": "INT"},
+        description="MiniMax-H3 解码（gen 的拆分段）：音视频联合 LATENT → VIDEO"
+                    "（双 VAE 解码 + ImageNet 反归一化 + 32kHz 立体声，"
+                    "落盘自动 mux 进 mp4）。逐行复刻官方 "
+                    "MiniMaxH3VideoDecodeStep / AudioDecodeStep 的数学口径。"
+                    "model 用于取 vae/audio_vae 组件（pipe 已在模型池常驻，"
+                    "复用不重载）")
+    def _op_decode(model, latent):
+        import torch
+
+        pipe = model
+        if not isinstance(latent, dict) or "latents" not in latent:
+            raise ValueError(
+                "minimax.h3.decode: latent 不是 h3 采样产物"
+                "（须来自 minimax.h3.sample）")
+        device = getattr(pipe, "_execution_device", None)
+        if device is None:
+            device = torch.device(
+                "cuda" if torch.cuda.is_available() else "cpu")
+        t0 = time.time()
+        job = execution.current()
+        if job is not None:
+            job.set_progress(0, 2)
+
+        # 视频解码（= MiniMaxH3VideoDecodeStep 逐行口径）：
+        # 反归一化 → vae.decode → ImageNet 反归一化 → postprocess
+        lat = latent["latents"].to(device)
+        vm = torch.tensor(pipe.vae.config.latents_mean,
+                          device=device).view(1, -1, 1, 1, 1)
+        vs = torch.tensor(pipe.vae.config.latents_std,
+                          device=device).view(1, -1, 1, 1, 1)
+        with torch.no_grad():
+            video = pipe.vae.decode(lat * vs + vm, return_dict=False)[0]
+            pm = torch.tensor(pipe.pixel_mean, device=device).view(1, -1, 1, 1, 1)
+            ps = torch.tensor(pipe.pixel_std, device=device).view(1, -1, 1, 1, 1)
+            video = (video.float() * ps + pm).clamp(0, 1)
+            frames_b = pipe.video_processor.postprocess_video(
+                video, output_type="np")
+            if job is not None:
+                job.set_progress(1, 2)
+            # 音频解码（= MiniMaxH3AudioDecodeStep 逐行口径）：
+            # 反归一化 → audio_vae.decode → (2,1,N) permute
+            alat = latent["audio_latents"].to(device)
+            am = torch.tensor(pipe.audio_vae.config.latents_mean,
+                              device=device).view(1, -1, 1)
+            as_ = torch.tensor(pipe.audio_vae.config.latents_std,
+                               device=device).view(1, -1, 1)
+            audio = pipe.audio_vae.decode(
+                alat * as_ + am, return_dict=False)[0].float().permute(1, 0, 2)
+
+        sr = int(getattr(pipe, "audio_sampling_rate", 32000) or 32000)
+        frames = frames_b[0] if isinstance(frames_b, (list, tuple)) and \
+            frames_b and isinstance(frames_b[0], (list, tuple)) else frames_b
+        if job is not None:
+            job.set_progress(2, 2)
+        video_obj = {"frames": list(frames), "fps": H3_FPS,
+                     "audio": audio, "sample_rate": sr}
+        print(f"[minimax-h3] decode done in {time.time()-t0:.1f}s "
+              f"frames={len(video_obj['frames'])} sr={sr}", flush=True)
+        return {"video": video_obj,
+                "seed": int(latent.get("seed") or -1)}

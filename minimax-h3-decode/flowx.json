@@ -1,0 +1,111 @@
+{
+  "name": "minimax-h3-decode",
+  "displayName": "MiniMax H3 解码",
+  "description": "MiniMax-H3 解码（gen 的拆分段）：音视频联合 LATENT → VIDEO（双 VAE 解码 + ImageNet 反归一化 + 32kHz 立体声，落盘自动 mux 进 mp4）。model_ref 接 minimax-h3-pipe（取 vae/audio_vae 组件，pipe 常驻不重载）。自包含节点：server_op.py 运行时自注册（需服务端 INFERENCE_TOKEN）。",
+  "version": "1.0.0",
+  "author": "flowx-team",
+  "tags": [
+    "minimax",
+    "h3",
+    "video",
+    "audio",
+    "decode",
+    "inference"
+  ],
+  "icon": "🧩",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "server_op.py"
+  ],
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": true,
+      "description": "推理服务 service_url"
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "容器内回退地址（可空）"
+    },
+    {
+      "name": "model_ref",
+      "type": "string",
+      "required": true,
+      "description": "minimax-h3-pipe 输出的 MODEL 对象 ID（取 vae/audio_vae 组件）",
+      "source": {
+        "nodeRef": "minimax-h3-pipe",
+        "output": "model"
+      }
+    },
+    {
+      "name": "latent",
+      "type": "string",
+      "required": true,
+      "description": "minimax-h3-sample 输出的 LATENT 对象 ID",
+      "source": {
+        "nodeRef": "minimax-h3-sample",
+        "output": "latent"
+      }
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "service_token（可空）"
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "required": false,
+      "default": 1800,
+      "description": "job 超时（秒）"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "required": false,
+      "default": 3,
+      "description": "轮询间隔（秒）"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "video",
+      "type": "string",
+      "description": "VIDEO 对象 ID（含音轨 mp4）"
+    },
+    {
+      "name": "seed",
+      "type": "number",
+      "description": "latent 里携带的种子（回显）"
+    }
+  ],
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2",
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 300,
+    "height": 260,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 2100,
+  "executor": {
+    "supportedTypes": [
+      "local",
+      "docker"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "mock": {
+    "enabled": true,
+    "entry": "mock.py"
+  }
+}

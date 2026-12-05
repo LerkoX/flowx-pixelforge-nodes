@@ -135,7 +135,8 @@ OP_FAMILIES = {
     "beautify.py": ["beautify-batch", "grid-picker"],
     "video_sample.py": ["video-gen", "video-sample-latent"],
     # MiniMax-H3 联合视频+音频：组件装配四节点 + 文本编码 + 生成，共享同族文件
-    "minimax_h3.py": ["minimax-h3-gen", "h3-text-encode",
+    "minimax_h3.py": ["minimax-h3-sample",
+                      "minimax-h3-decode", "h3-text-encode",
                       "minimax-h3-transformer-load", "minimax-h3-te-load",
                       "minimax-h3-vae-load", "minimax-h3-pipe",
                       "minimax-h3-lora-load"],

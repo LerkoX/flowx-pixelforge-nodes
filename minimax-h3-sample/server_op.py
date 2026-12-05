@@ -1,0 +1,2875 @@
+"""MiniMax-H3 算子族：联合视频+音频生成（fl2va 首末帧 / t2va 文生），随节点包自注册。
+
+模型事实（对拍 diffusers 0.42.1 内置实现）：
+- 管道：MiniMaxH3ModularPipeline（modular only，无 DiffusionPipeline 半子）；
+  guidance-distilled——无 negative_prompt、无 cfg，每步一次前向
+- 输出：视频帧（24fps 固定，5~15 秒，num_frames 须为 17n+5）+ 立体声波形
+  （32kHz，audio_vae 直接 decode 出波形，非 RVQ 码本）
+- 文本条件：Qwen3VL-32B 的 hidden_states[50]（fl2va 只走文本塔，vision tower
+  仅 ref2va 引用图用——故加载后裁掉 vision tower 省 10GB+ 内存）
+
+权重布局（Comfy-Org int8_convrot 量化包 + 官方 config 目录）：
+- /models/minimax-h3/diffusion_models/minimax_h3_fl2va_int8_convrot.safetensors
+  transformer int8（**unpruned 版**，官方命名 blocks.N.attn.qkv_proj...），
+  加载路径：反量化 → convert_minimax_h3_transformer_checkpoint_to_diffusers
+  （diffusers 内置转换：融合 QKV 拆分 + 命名映射）→ 灌入 MiniMaxH3Transformer3DModel。
+  ⚠️ 不可用 pruned 版（`*_pruned_int8_convrot.safetensors`）：它用 adaln_t_table
+  查找表替换 time_embedder MLP，diffusers 官方转换函数明确拒绝（single_file_utils
+  的 ValueError），结构不兼容。
+- /models/minimax-h3/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors
+  Qwen3VL-32B 纯文本塔 int8（model.layers.* 标准 transformers 命名）；
+  load_state_dict(strict=False) 跳过 vision tower
+- /models/minimax-h3/vae/minimax_h3_video_vae_int8_convrot.safetensors
+  视频 VAE int8（官方原始命名）→ _remap_video_vae 映射进 AutoencoderKLMiniMaxH3：
+  x_embedder→proj_in / attn.to_qkv 按 dim0 三等分→to_q,to_k,to_v /
+  attn.to_out→to_out.0 / ff.w1→ff.net.0.proj / ff.w2→ff.net.2 / 丢弃 mask_token
+- /models/minimax-h3/vae/minimax_h3_audio_vae_official.safetensors
+  音频 VAE 官方 fp32（diffusers 命名，含 weight_norm 的 weight_g/weight_v，
+  Comfy-Org 重打包版去掉了参数化故不用）→ AutoencoderKLMiniMaxH3Audio 直读
+- /models/minimax-h3-config/FL2VA/ 官方 config 目录（model_index.json +
+  各组件 config.json + tokenizer/processor，KB 级，from_pretrained 的 config 来源）
+
+量化格式（int8_convrot，实测）：量化层 = weight(int8) + weight_scale(fp32,
+per-output-channel)，反量化 W = W_int8.float() * scale；comfy_quant 是 ComfyUI
+元数据（72B）直接忽略；embedding/norm/bias 与 fp32 pinned 层不量化、原样保留。
+transformer 的 _keep_in_fp32_modules（proj_in/audio_proj_in/time_embedder/
+proj_out/audio_proj_out/rope）load_state_dict 时由模型侧 dtype 自动 cast 保证。
+
+显存/内存相位（24GB 显存 + 64GB 内存的核心约束——bf16 全量在数学上不成立：
+unpruned transformer bf16 ~63GB + TE bf16 ~50GB > 64GB 内存，真机实测 bf16
+实例化阶段进程被 OOM 杀。故 transformer/TE 走 **int8 动态推理**（方案 C）：
+量化层 _Int8DequantLinear 常驻 int8（transformer ~32GB / TE ~26GB），
+forward 时 dequant——与 bf16 全量逐位等价（dequant 是确定映射，量化误差在
+Comfy-Org 发布时已固定，ComfyUI 原生即此路径）；
+- transformer / text_encoder：int8 常驻 + accelerate cpu_offload_with_hook
+  逐层 swap（H3 的 encoders.py 原生兼容 _hf_hook.pre_forward）
+- video_vae / audio_vae 小（~5GB / ~0.6GB bf16 直载），随用随 .to(device)
+- turbo LoRA（ComfyUI 格式 bf16）经 MiniMaxH3LoraLoaderMixin.load_lora_weights
+  挂到 transformer 分区，4 步出片
+
+算子（拆分式，对齐 SD 的 checkpoint-loader → clip-text-encode → ksampler）：
+- minimax.h3.transformer_load / te_load / vae_load → 组件对象（进 model_manager LRU）
+- minimax.h3.pipe(transformer, text_encoder, vae, shift_video, shift_audio) → MODEL
+- minimax.h3.encode(model, prompt, image?, last_image?, references?, h, w) → COND
+  （按图/参考自动分派 t2va/fl2va/ref2va；复用 diffusers 的 before_encode +
+   text_encoder block，不自己复刻 token/vision 拼接）
+- minimax.h3.sample(model, cond, ...) → LATENT（gen 的拆分段：采样循环，
+  音视频联合 latent 不解码）+ seed
+- minimax.h3.decode(model, latent) → VIDEO（gen 的拆分段：双 VAE 解码
+  + ImageNet 反归一化 + 32kHz 立体声）+ seed
+  两个算子共享 _cond_apply（cond 校验/应用/恢复）与 _gen_execute
+  （ref 校验/inpaint 准备/帧数对齐/pipe 执行）；分钟级任务走 POST /jobs
+
+投影 TE（te_load 的 te_proj 参数，默认关）：Qwen3-VL-4B + ClipProj 投影矩阵
+冒充 32B（27GB→3.6GB）。**原理性近似**（发布方 cos_test 0.81）——不能用
+同 seed 逐字节一致验证，只能用 PSNR + 人眼 + 锐度/闪烁对比。
+"""
+
+OP_VERSION = "b76abdf8588d"
+OP_FAMILY = "minimax_h3"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
+
+
+class _VersionedRegistry:
+    """包装注册表：族内注册名一律带上版本后缀。"""
+
+    def __init__(self, inner, version):
+        self._inner = inner
+        self._version = version
+
+    def register(self, name, inputs, outputs, description=""):
+        return self._inner.register(f"{name}@{self._version}", inputs, outputs,
+                                    description)
+
+
+import os
+import time
+
+from app import execution, preview
+
+H3_DIR = os.environ.get("MINIMAX_H3_DIR", "/models/minimax-h3")
+H3_CONFIG_DIR = os.environ.get("MINIMAX_H3_CONFIG_DIR",
+                               "/models/minimax-h3-config/FL2VA")
+H3_FPS = 24  # 官方固定帧率（modular_pipeline.MINIMAX_H3_FPS）
+
+# 反量化目标精度：量化层统一 bf16（与官方混合精度 checkpoint 的主体一致）
+
+
+# ---------------------------------------------------------------------------
+# int8 动态推理（方案 C：量化层常驻 int8，forward 时 dequant）
+#
+# 数值等价性：W = int8.float() * scale 是确定映射——「forward 时 dequant」与
+# 「先 dequant 落盘成 bf16 再推理」结果完全一致；量化误差在 Comfy-Org 发布
+# int8_convrot 时已固定，与存储格式无关（ComfyUI 原生即此路径）。
+#
+# 为什么必须动态：unpruned transformer bf16 ~63GB + TE bf16 ~50GB，64GB 内存
+# 数学不成立（exec 真机：bf16 实例化阶段进程被 OOM 杀）。int8 常驻后
+# transformer ~32GB / TE ~26GB，64GB 可行；配 sequential offload 逐层上卡，
+# 显存峰值 = 单层 int8 + 瞬时 bf16 反量化副本（几 GB），24GB 从容。
+# ---------------------------------------------------------------------------
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+# --- 以下为 comfy_quant.py 内联（sync-common 自动生成，勿改）---
+"""comfy_quant.py：ComfyUI 量化权重格式（int8_convrot 等）通用适配层。
+
+从 minimax_h3 实战抽取（2026-11-08 真机出片验证）：Comfy-Org 发布的
+int8_convrot safetensors 权重包 + diffusers/transformers 官方组件之间的
+通用翻译件。后续遇到同格式模型（Wan/Hunyuan/其他 Comfy-Org int8 包）
+直接复用，模型侧只需写 key 映射 + 装配逻辑。
+
+内容：
+- ConvRot 旋转量化：_hadamard / _rotate_weight_convrot（与 comfy_kitchen
+  dequantize_int8_convrot_weight 逐位等价——量化器 W_rot=W@Hᵀ 后 int8，
+  dequant 侧必须逆旋转回原始基，否则全模型输出乱码。H3 真机花屏根因）
+- _Int8DequantLinear：int8 常驻 + per-row scale + convrot 逆旋转 +
+  LoRA 旁路的 Linear 替换件（内存 1/4，与 bf16 全量推理逐层 dequant 等价）
+- _split_quant_sd：读 int8_convrot safetensors → (base, scale, convrot)
+  三元组（.comfy_quant metadata U8→JSON 解析，groupsize 按层提取——
+  注意不全是 256，H3 的 adaln 层是 64）
+- _rename_scales_like：scale/convrot dict 按 weight 同规则改名
+- _materialize_mixed：meta 模型逐参数物化（int8 替换 + assign=True 灌入 +
+  rope inv_freq 公式重算 + zero_fill 兜底）——全程无全量 bf16 实例化
+- _dequant_safetensors / _load_dequant_and_materialize：全量反量化直载路径
+  （小体积组件用，如 VAE 回退）
+- _sequential_offload：逐层 CPU offload（自写 forward hook，post 零拷贝——
+  accelerate 整模型 offload 在超大 TE 场景 OOM 且 encoders 直调子模块会
+  绕过 post_forward，真机实测）
+
+⚠️ 分发机制：本文件不是算子族（无 register()），不进 OP_FAMILIES；族文件
+（如 minimax_h3.py）写 `from comfy_quant import ...`，sync-common.py 分发时
+把本文件内容内联进单文件 server_op.py（插件上传是单文件机制）。
+"""
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+_DEQUANT_DTYPE = "bfloat16"
+
+
+# ---------------------------------------------------------------------------
+# ConvRot（Hadamard 旋转量化）
+# ---------------------------------------------------------------------------
+
+_HADAMARD_CACHE = {}
+
+
+def _hadamard(size):
+    """ConvRot 的正规正交 Hadamard 矩阵（与 comfy_kitchen 逐位一致）：
+    h4 = [[1,1,1,-1],[1,1,-1,1],[1,-1,1,1],[-1,1,1,1]]，kron 迭代至 size，
+    /sqrt(size) 归一化。对称且对合（H@H=I）——量化/逆旋转共用同一操作。
+    参考 comfy_kitchen/tensor/int8_utils.py:_build_hadamard。"""
+    import math
+    cached = _HADAMARD_CACHE.get(size)
+    if cached is not None:
+        return cached
+    if size < 4 or (size & (size - 1)) != 0 or math.log(size, 4) % 1 != 0:
+        raise ValueError(f"ConvRot Hadamard size 必须是 4 的幂，got {size}")
+    h4 = torch.tensor([[1, 1, 1, -1], [1, 1, -1, 1], [1, -1, 1, 1],
+                       [-1, 1, 1, 1]], dtype=torch.float32)
+    h = h4
+    cur = 4
+    while cur < size:
+        h = torch.kron(h, h4)
+        cur *= 4
+    h = h / (size ** 0.5)
+    _HADAMARD_CACHE[size] = h
+    return h
+
+
+def _rotate_weight_convrot(w, group_size):
+    """ConvRot 权重旋转（w: (out, in) fp32）：按输入维分组右乘 H^T。
+
+    量化器：W_rot = W @ Hᵀ 后 int8 量化；dequant 侧用同一操作转回原始基
+    （H 对称对合）。参考 comfy_kitchen int8_utils._rotate_weight /
+    dequantize_int8_convrot_weight。"""
+    out_f, in_f = w.shape
+    if in_f % group_size != 0:
+        raise ValueError(
+            f"convrot: in_features {in_f} 不整除 group_size {group_size}")
+    h = _hadamard(group_size).to(device=w.device)
+    return torch.matmul(
+        w.reshape(out_f, in_f // group_size, group_size),
+        h.T).reshape(out_f, in_f)
+
+
+class _Int8DequantLinear(nn.Module):
+    """int8 weight + per-output-channel fp32 scale 的 Linear 替换件。
+
+    权重以 int8 buffer 常驻（1/4 体积，随 offload hook 上下卡）；forward 时
+    dequant 到激活 dtype 后 F.linear——与 bf16 全量推理逐位等价（dequant 是
+    确定映射）。bias 走非量化路径（bf16/fp32 直载）。
+
+    convrot_groupsize>0 时：dequant 后先做 ConvRot 逆旋转（按输入维分组
+    Hadamard）再线性——这是 int8_convrot checkpoint 的正确语义，不转回
+    原始基则全模型输出乱码（H3 真机实测：VAE 靠 scale≈0 残差直通掩盖，
+    transformer 全量化层 → 纯噪声花屏）。旋转在 fp32 域做再 cast，
+    与 comfy_kitchen dequantize_int8_convrot_weight 等价。"""
+
+    def __init__(self, weight_int8, weight_scale, bias=None,
+                 convrot_groupsize=0):
+        super().__init__()
+        if weight_int8.dtype != torch.int8:
+            raise TypeError(f"weight_int8 需 int8，got {weight_int8.dtype}")
+        self.register_buffer("weight_int8", weight_int8.contiguous())
+        self.register_buffer("weight_scale",
+                             weight_scale.float().reshape(-1, 1).contiguous())
+        if bias is not None:
+            self.bias = nn.Parameter(bias.detach().clone(), requires_grad=False)
+        else:
+            self.register_parameter("bias", None)
+        self.out_features, self.in_features = weight_int8.shape
+        self.convrot_groupsize = int(convrot_groupsize)
+        if self.convrot_groupsize > 0 and \
+                self.in_features % self.convrot_groupsize != 0:
+            # 不整除的层量化器也无法旋转——视为未旋转（防御）
+            print(f"[comfy-quant] convrot 跳过：in={self.in_features} 不整除 "
+                  f"{self.convrot_groupsize}", flush=True)
+            self.convrot_groupsize = 0
+
+    def add_lora(self, A, B, scale):
+        """挂 LoRA 旁路（register_buffer：随 offload hook 一起上下卡）。
+
+        A (rank,in) / B (out,rank)，前向追加 y += (x @ Aᵀ @ Bᵀ) × scale。
+        """
+        i = getattr(self, "_n_lora", 0)
+        self.register_buffer(f"lora_A{i}", A.to(torch.bfloat16).contiguous())
+        self.register_buffer(f"lora_B{i}", B.to(torch.bfloat16).contiguous())
+        scales = getattr(self, "_lora_scales", [])
+        scales.append(float(scale))
+        self._lora_scales = scales
+        self._n_lora = i + 1
+
+    def forward(self, x):
+        if self.convrot_groupsize > 0:
+            w = self.weight_int8.float() * self.weight_scale
+            w = _rotate_weight_convrot(w, self.convrot_groupsize)
+            w = w.to(x.dtype)
+        else:
+            w = self.weight_int8.to(x.dtype) * self.weight_scale.to(x.dtype)
+        y = F.linear(x, w, self.bias)
+        for i, s in enumerate(getattr(self, "_lora_scales", [])):
+            A = getattr(self, f"lora_A{i}")
+            B = getattr(self, f"lora_B{i}")
+            y = y + (x.to(A.dtype) @ A.t() @ B.t()).to(y.dtype) * s
+        return y
+
+    def extra_repr(self):
+        return (f"in_features={self.in_features}, "
+                f"out_features={self.out_features}, int8-dequant, "
+                f"convrot={self.convrot_groupsize}")
+
+
+# ---------------------------------------------------------------------------
+# 量化 checkpoint 读取
+# ---------------------------------------------------------------------------
+
+def _split_quant_sd(path):
+    """读 int8_convrot safetensors → (base_sd, scale_sd, convrot_sd)。
+
+    base_sd：所有非 _scale/.comfy_quant key——量化层 weight 保持 int8 原样
+    （不反量化！），非量化层（embedding/norm/bias/fp32 pinned）保留原 dtype。
+    scale_sd：xxx.weight -> fp32 scale（per-row）。
+    convrot_sd：xxx.weight -> hadamard group_size（0 = 未旋转）——从该层的
+    .comfy_quant metadata（U8 字节序列 → JSON：{"format": "int8_tensorwise",
+    "convrot": true, "convrot_groupsize": 256}）解析。ConvRot 旋转必须在
+    dequant 后逆转回原始基，否则输出全乱（H3 真机花屏根因）。
+    """
+    import json as _json
+    from safetensors import safe_open
+
+    base, scales, convrot = {}, {}, {}
+    with safe_open(path, framework="pt") as f:
+        keys = set(f.keys())
+        for k in sorted(keys):
+            if k.endswith(".comfy_quant"):
+                try:
+                    meta = _json.loads(
+                        bytes(f.get_tensor(k).tolist()).decode("utf-8"))
+                except Exception:
+                    continue
+                wkey = k[:-len(".comfy_quant")] + ".weight"
+                if meta.get("convrot"):
+                    convrot[wkey] = int(meta.get("convrot_groupsize", 256))
+                continue
+            if k.endswith("_scale"):
+                scales[k[:-len("_scale")]] = f.get_tensor(k)
+                continue
+            base[k] = f.get_tensor(k)
+    # 只保留确有 int8 配对的 scale（防孤儿 scale 误判替换）
+    scales = {k: s for k, s in scales.items()
+              if k in base and base[k].dtype == torch.int8}
+    convrot = {k: g for k, g in convrot.items() if k in scales}
+    return base, scales, convrot
+
+
+def _rename_scales_like(scales, rename_pairs, special_handlers=None):
+    """scale 字典按与 weight 相同的规则改名/变形（与官方转换函数平行）。
+
+    rename_pairs：[(old_sub, new_sub)] 顺序子串替换（同官方 RENAME_DICT）；
+    special_handlers：{匹配子串: fn(key, scales)}——如 QKV 拆分、gated FF 交换。"""
+    out = dict(scales)
+    for key in list(out.keys()):
+        nk = key
+        for old, new in rename_pairs:
+            nk = nk.replace(old, new)
+        if nk != key:
+            out[nk] = out.pop(key)
+    if special_handlers:
+        for key in list(out.keys()):
+            for pat, fn in special_handlers.items():
+                if pat in key:
+                    fn(key, out)
+                    break
+    return out
+
+
+# ---------------------------------------------------------------------------
+# meta 物化 / 直载
+# ---------------------------------------------------------------------------
+
+def _materialize_mixed(model, base_sd, scale_sd, name="",
+                       zero_fill_missing=False, convrot_sd=None):
+    """meta 模型逐参数物化：有 scale 的 nn.Linear → _Int8DequantLinear 替换
+    （int8 常驻）；无 scale 参数 → 真实 tensor 灌入（meta .data 赋值）。
+
+    全程无全量 bf16 实例化——峰值内存 ≈ int8 权重 + 非量化层，避免 63GB 爆内存。
+    convrot_sd：{weight_key: group_size}，>0 的层 dequant 后需 Hadamard 逆旋转。
+    返回 (替换层数, 仍缺权重的参数列表)。"""
+    convrot_sd = convrot_sd or {}
+    n_replaced = 0
+    n_convrot = 0
+    consumed = set()
+    # ① 量化层替换
+    for mod_name, mod in list(model.named_modules()):
+        if not isinstance(mod, nn.Linear):
+            continue
+        wkey = f"{mod_name}.weight"
+        if wkey not in scale_sd or wkey not in base_sd:
+            continue
+        w, s = base_sd[wkey], scale_sd[wkey]
+        if w.shape != (mod.out_features, mod.in_features):
+            raise ValueError(
+                f"[{name}] {wkey} 形状不符：文件 {tuple(w.shape)} vs "
+                f"模型 ({mod.out_features}, {mod.in_features})")
+        bias = base_sd.get(f"{mod_name}.bias")
+        gs = convrot_sd.get(wkey, 0)
+        new = _Int8DequantLinear(w, s, bias, convrot_groupsize=gs)
+        if gs > 0 and new.convrot_groupsize > 0:
+            n_convrot += 1
+        if "." in mod_name:
+            parent_path, _, attr = mod_name.rpartition(".")
+            parent = model.get_submodule(parent_path)
+        else:
+            attr = mod_name
+            parent = model
+        setattr(parent, attr, new)
+        consumed.update((wkey, f"{mod_name}.bias"))
+        n_replaced += 1
+    if n_convrot:
+        print(f"[quant-loader] {name}: {n_convrot}/{n_replaced} 层带 convrot "
+              f"旋转（dequant 后 Hadamard 逆旋转）", flush=True)
+    # ② 非量化参数物化：assign=True 直接把 meta 参数替换为 sd 的真实 tensor
+    # （PyTorch 为 meta 模型加载设计的官方路径；.data= 赋实 tensor 会报
+    # set_data 类型不兼容，真机实测）。
+    rest = {k: v for k, v in base_sd.items() if k not in consumed}
+    res = model.load_state_dict(rest, strict=False, assign=True)
+    consumed.update(rest.keys())
+    # ③ 计算型 buffer 物化（meta 实例化的后遗症）：rope 的 inv_freq 不随
+    # checkpoint（从 config 重算，官方转换函数也直接丢弃它），meta 实例化后
+    # 是空壳——.to() 即 'Cannot copy out of meta tensor'。
+    # 按公式重算：inv_freq = 1 / theta^(arange(0, dim, 2) / dim)。
+    # 【H3 真机花屏根因】diffusers 的 MiniMaxH3RotaryPosEmbed 官方公式除数是
+    # 2*rope_freq_dim（arange(0, 2*rfd, 2)/(2*rfd)，16 个频率）——曾误用
+    # rope_freq_dim（16）作除数 → 频率数减半且值全错 → patch 位置错位马赛克。
+    # 约定：模块有 rope_freq_dim 属性时 dim=2*rfd（H3 系）；否则按标准
+    # transformers 形式 buf.shape[0]*2（Qwen 系）。
+    import torch as _t
+    n_buf = 0
+    for buf_name, buf in list(model.named_buffers()):
+        if buf.device.type != "meta":
+            continue
+        parent_path, _, attr = buf_name.rpartition(".")
+        parent = model.get_submodule(parent_path) if parent_path else model
+        if attr == "inv_freq":
+            mod = parent
+            rfd = getattr(mod, "rope_freq_dim", None)
+            dim = 2 * rfd if rfd is not None else buf.shape[0] * 2
+            theta = float(getattr(mod, "rope_theta",
+                                  getattr(mod, "theta", 10000.0)))
+            inv = 1.0 / (theta ** (_t.arange(0, dim, 2).float() / dim))
+            parent._buffers[attr] = inv.to(buf.dtype if buf.dtype.is_floating_point
+                                           else _t.float32)
+        else:
+            # 其他 meta buffer 兜底物化为零（非计算路径依赖项）
+            parent._buffers[attr] = _t.zeros_like(buf, device="cpu")
+        n_buf += 1
+    if n_buf:
+        print(f"[quant-loader] {name}: {n_buf} 个计算型 buffer 已重算物化",
+              flush=True)
+    missing = [n for n, p in model.named_parameters() if p.device.type == "meta"]
+    if missing and zero_fill_missing:
+        # checkpoint 不含且推理不用的参数（lm_head / 被裁的 final norm）：
+        # zeros 物化——不物化则 offload hook .to() 时 'Cannot copy out of meta
+        # tensor' 爆炸（真机实测）。
+        for pname in missing:
+            parent_path, _, attr = pname.rpartition(".")
+            parent = model.get_submodule(parent_path) if parent_path else model
+            old = parent._parameters[attr]
+            parent._parameters[attr] = torch.nn.Parameter(
+                torch.zeros(old.shape, dtype=old.dtype), requires_grad=False)
+        print(f"[quant-loader] {name}: {len(missing)} 个未用参数 zeros 物化",
+              flush=True)
+        missing = []
+    leftover = [k for k in base_sd if k not in consumed
+                and not k.endswith(".comfy_quant")]
+    print(f"[quant-loader] {name}: int8 替换 {n_replaced} 层, "
+          f"直载 {len(consumed) - n_replaced} 项, "
+          f"缺权重 {len(missing)}, 未消费 {len(leftover)}", flush=True)
+    if missing[:5]:
+        print(f"  missing 样例: {missing[:5]}", flush=True)
+    if leftover[:5]:
+        print(f"  leftover 样例: {leftover[:5]}", flush=True)
+    return n_replaced, missing
+
+
+def _dequant_safetensors(path, dtype=None):
+    """读 int8_convrot safetensors → 反量化 → 官方命名 state_dict（惰性逐 key）。
+
+    量化层：xxx.weight(int8) + xxx.weight_scale(fp32, per-row) → W.float()*scale → bf16。
+    非量化 key（embedding/norm/bias/fp32 层）原样保留（含原 dtype——load_state_dict
+    的 copy_ 会按模型侧 dtype 自动 cast）。comfy_quant（ComfyUI 元数据）丢弃。
+    ⚠️ 本函数不做 convrot 逆旋转——仅适用于未旋转量化层或小体积组件回退路径；
+    带 convrot 的大模型请走 _split_quant_sd + _materialize_mixed。
+    """
+    from safetensors import safe_open
+
+    out = {}
+    target = dtype or getattr(torch, _DEQUANT_DTYPE)
+    with safe_open(path, framework="pt") as f:
+        keys = set(f.keys())
+        for k in sorted(keys):
+            if k.endswith(".comfy_quant") or k.endswith("_scale"):
+                continue
+            t = f.get_tensor(k)
+            scale_key = k + "_scale"
+            if t.dtype == torch.int8 and scale_key in keys:
+                scale = f.get_tensor(scale_key)
+                t = (t.float() * scale).to(target)
+            out[k] = t
+    return out
+
+
+def _load_dequant_and_materialize(model, sd, strict=True):
+    """把反量化后的 sd 灌进模型。模型在 CPU（from_config 实例化）；
+    load_state_dict 的 copy_ 语义自动按参数 dtype cast（fp32 pinned 层由此保证）。
+    返回 (missing, unexpected) 供诊断。"""
+    res = model.load_state_dict(sd, strict=False)
+    missing, unexpected = list(res.missing_keys), list(res.unexpected_keys)
+    if missing or unexpected:
+        print(f"[quant-loader] load_state_dict: missing={len(missing)} "
+              f"unexpected={len(unexpected)}", flush=True)
+        for k in missing[:5]:
+            print(f"  missing: {k}", flush=True)
+        for k in unexpected[:5]:
+            print(f"  unexpected: {k}", flush=True)
+    if strict and (missing or unexpected):
+        raise ValueError(
+            f"state_dict 不匹配：missing={len(missing)} unexpected={len(unexpected)}")
+    return missing, unexpected
+
+
+# ---------------------------------------------------------------------------
+# 逐层 offload（超大组件内存常驻 + forward 时逐层上卡）
+# ---------------------------------------------------------------------------
+
+def _sequential_offload(module, device, name):
+    """逐层 CPU offload（自写 forward hook）：forward 时逐层上卡、用完即卸。
+
+    为什么不用 accelerate 的 cpu_offload_with_hook：它是**整模型** offload——
+    pre_forward 把 26GB TE 整体搬上卡（+VAE 常驻 > 24GB 直接 OOM，真机实测），
+    且官方 encoders.py 手动 hook.pre_forward 后调 text_encoder.model 子模块，
+    绕过顶层 forward 的 post_forward，永远卸不回。
+    自写逐层 hook：给每个带直接参数/buffer 的模块挂 pre（上卡）/post（指回
+    原 CPU tensor），嵌套调用天然有序，峰值仅单层+激活。
+    关键实现（真机 OOM 踩坑）：post 绝不能 `.to("cpu")` 新分配——推理权重
+    只读，保存 pre 时的原 CPU tensor 引用，post 直接指回，CPU 侧零分配零
+    拷贝；否则 4 步采样 = 256GB 分配循环，allocator 缓存只涨不还 OS，
+    RSS 涨到 61GB 被 OOM killer 收尸。hook 挂在层上而非顶层——
+    encoders.py 直调 text_encoder.model 也照走。
+    """
+    import torch as _t
+    n = 0
+    for sub in module.modules():
+        if not any(p is not None for p in sub._parameters.values()) and \
+           not any(b is not None for b in sub._buffers.values()):
+            continue
+        def _pre(mod, *_a, **_k):
+            saved_p, saved_b = {}, {}
+            for k, p in mod._parameters.items():
+                if p is not None and p.device.type != "cuda":
+                    saved_p[k] = p.data
+                    p.data = p.data.to(device, non_blocking=True)
+            for k, b in list(mod._buffers.items()):
+                if b is not None and b.device.type != "cuda":
+                    saved_b[k] = b
+                    mod._buffers[k] = b.to(device, non_blocking=True)
+            mod._offload_saved = (saved_p, saved_b)
+        def _post(mod, *_a, **_k):
+            saved_p, saved_b = getattr(mod, "_offload_saved", ({}, {}))
+            for k, p in mod._parameters.items():
+                if k in saved_p:
+                    p.data = saved_p[k]
+            for k, b in list(mod._buffers.items()):
+                if k in saved_b:
+                    mod._buffers[k] = saved_b[k]
+            mod._offload_saved = ({}, {})
+        sub.register_forward_pre_hook(_pre)
+        sub.register_forward_hook(_post)
+        n += 1
+    _t.cuda.empty_cache() if device.type == "cuda" else None
+    print(f"[quant-offload] {name}: 逐层 offload armed（{n} 个模块 hook）",
+          flush=True)
+    return module
+
+# --- 内联结束 ---
+
+
+
+# ---------------------------------------------------------------------------
+# 反量化 / key 映射（video_vae 小体积组件仍走 bf16 直载路径）
+# ---------------------------------------------------------------------------
+
+def _remap_video_vae(sd):
+    """Comfy-Org/官方原始命名 → diffusers AutoencoderKLMiniMaxH3 命名。
+
+    decoder 侧：
+    - x_embedder.{weight,bias}          → proj_in.{weight,bias}
+    - attn.to_qkv.weight (3D,in)        → to_q/to_k/to_v.weight（dim0 三等分，q,k,v 序）
+      （bias 同理）
+    - attn.to_out.{weight,bias}         → attn.to_out.0.{weight,bias}（ModuleList[0]）
+    - ff.w1.{weight,bias}               → ff.net.0.proj.{weight,bias}，**两半交换**：
+      官方存 [gate; value]，diffusers SwiGLU 读 [value; gate]（同 transformer 官方
+      转换函数 convert_minimax_h3_gated_ff 的处理，对拍 single_file_utils.py）
+    - ff.w2.{weight,bias}               → ff.net.2.{weight,bias}
+    - decoder.mask_token                → 丢弃（diffusers 重写版无此参数）
+    encoder 侧（机械改名）：
+    - encoder.down.N.block.M.*          → encoder.down_blocks.N.resnets.M.*
+    - encoder.down.N.downsample.conv.*  → encoder.down_blocks.N.downsamplers.0.conv.*
+    - nin_shortcut                      → conv_shortcut
+    """
+    import torch
+
+    out = {}
+    for k, t in sd.items():
+        if k.endswith("mask_token"):
+            continue
+        if k in ("latents_mean", "latents_std"):
+            # 官方 checkpoint 附带的 buffer 副本；diffusers 从 config.latents_mean/std
+            # 读取（decoders.py 的去归一化路径），state_dict 无此 key，丢弃
+            continue
+        nk = k
+        if ".x_embedder." in nk:
+            nk = nk.replace(".x_embedder.", ".proj_in.")
+        elif nk.endswith(".attn.to_qkv.weight") or nk.endswith(".attn.to_qkv.bias"):
+            base, _, kind = nk.rpartition(".attn.to_qkv.")
+            q, kk, v = t.chunk(3, dim=0)
+            out[f"{base}.attn.to_q.{kind}"] = q.contiguous()
+            out[f"{base}.attn.to_k.{kind}"] = kk.contiguous()
+            out[f"{base}.attn.to_v.{kind}"] = v.contiguous()
+            continue
+        elif ".attn.to_out." in nk and ".to_out.0." not in nk:
+            nk = nk.replace(".attn.to_out.", ".attn.to_out.0.")
+        elif ".ff.w1." in nk:
+            # SwiGLU 门控重排：[gate; value] → [value; gate]
+            gate, value = t.chunk(2, dim=0)
+            t = torch.cat([value, gate], dim=0)
+            nk = nk.replace(".ff.w1.", ".ff.net.0.proj.")
+        elif ".ff.w2." in nk:
+            nk = nk.replace(".ff.w2.", ".ff.net.2.")
+        elif nk.startswith("encoder.down."):
+            # encoder.down.N.block.M.* → encoder.down_blocks.N.resnets.M.*
+            # encoder.down.N.downsample.* → encoder.down_blocks.N.downsamplers.0.*
+            nk = nk.replace("encoder.down.", "encoder.down_blocks.", 1)
+            nk = nk.replace(".block.", ".resnets.")
+            nk = nk.replace(".downsample.", ".downsamplers.0.")
+            nk = nk.replace("nin_shortcut", "conv_shortcut")
+        out[nk] = t
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 组件装配
+# ---------------------------------------------------------------------------
+
+def _models():
+    from app.main import models
+    return models
+
+
+def _register(key, obj, est_bytes, arch, offload_mode="none",
+              vram_bytes=None):
+    """注册常驻对象（走 model_manager.register_external 统一口径）。
+
+    est_bytes 是**权重体积**（文件/state_dict），不是显存需求：
+    offload=sequential 时权重在 CPU、显存峰值只是「最大单层 + 激活」，
+    服务端按 vram_budget_of 折算（否则 14B 会被当成 28GB 显存需求而误拒）。
+    """
+    models = _models()
+    reg = getattr(models, "register_external", None)
+    if reg is not None:
+        return reg(key, obj, weights_bytes=est_bytes, arch=arch,
+                   offload_mode=offload_mode, vram_bytes=vram_bytes)
+    # 旧服务端兜底（无 register_external）：维持原语义
+    with models._lock:
+        models._evict_if_needed(est_bytes)
+        models._pipes[key] = obj
+        models._archs[key] = arch
+        models._sizes[key] = est_bytes
+        models._last_used[key] = time.time()
+    return obj
+def _require_file(path, what):
+    if not os.path.isfile(path):
+        raise ValueError(f"minimax-h3: 缺 {what}（{path}）")
+    return path
+
+
+def _resolve_proj(name):
+    """投影矩阵定位：绝对/相对路径 → H3_DIR 下若干约定位置。
+
+    不做运行时网络下载（装机时一次下到位）：端口填错就直接报出可读错误，
+    而不是在生产流水线里静默拉 503MB。
+    """
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("minimax-h3: te_proj 为空")
+    cands = [name, os.path.join(H3_DIR, name),
+             os.path.join(H3_DIR, "text_encoders", name),
+             os.path.join(H3_DIR, "cliproj", name)]
+    for p in cands:
+        if os.path.isfile(p):
+            return p
+    raise ValueError(
+        f"minimax-h3: 找不到投影矩阵 '{name}'（已试 {', '.join(cands)}）。"
+        f"先从 NicoLab28/ClipProj-MiniMax-H3 下 mmh3-4b-ClipProj-v3.1*.safetensors"
+        f" 放到 {os.path.join(H3_DIR, 'cliproj')}/ 或共享盘软链")
+
+
+def _resolve_base(name):
+    """4B 基座定位：目录存在就用本地，否则交给 from_pretrained 走 hub。"""
+    name = (name or "").strip()
+    cands = [name, os.path.join(H3_DIR, name),
+             os.path.join(H3_DIR, "text_encoders", name)]
+    for p in cands:
+        if p and os.path.isdir(p):
+            return p
+    return name
+
+
+def _build_transformer(path, dtype):
+    """int8 checkpoint → 官方转换函数（int8 tensor 的 chunk/cat 同样成立）
+    → meta 实例化 → 量化层 _Int8DequantLinear 替换（int8 常驻，~32GB）。"""
+    import torch
+    from diffusers import MiniMaxH3Transformer3DModel
+    from diffusers.loaders.single_file_utils import (
+        convert_minimax_h3_transformer_checkpoint_to_diffusers)
+
+    t0 = time.time()
+    cfg = MiniMaxH3Transformer3DModel.load_config(
+        os.path.join(H3_CONFIG_DIR, "transformer", "config.json"))
+    base, scales, convrot = _split_quant_sd(path)
+    print(f"[minimax-h3] transformer 读盘 {len(base)} keys "
+          f"（量化 {len(scales)} 层，convrot {len(convrot)} 层）"
+          f"{time.time()-t0:.1f}s", flush=True)
+    # pruned（adaln curves）检测：有 adaln_t_table 即 curve 格式
+    _curve_table = base.pop("adaln_t_table", None)
+    if _curve_table is not None:
+        # time_embedder 权重在 curve 模式下不参与前向 → 丢弃防误配
+        for _k in [k for k in base if k.startswith("time_embedder.")]:
+            base.pop(_k)
+        print(f"[minimax-h3] pruned checkpoint：adaln_t_table "
+              f"{tuple(_curve_table.shape)}，time_embedder 权重已跳过",
+              flush=True)
+
+    # 官方转换函数对 base+scale 一起跑：scale 的 key 会被同一 RENAME_DICT 改名；
+    # 特殊键（.attn.qkv_proj.weight / .ff.net.0.proj.weight）不匹配 *_scale，
+    # scale 只改名不变形，QKV 拆分 / gated 交换在下面手动平行处理。
+    merged = dict(base)
+    merged.update({k + "_scale": s for k, s in scales.items()})
+    converted = convert_minimax_h3_transformer_checkpoint_to_diffusers(merged, cfg)
+    del base, scales, merged
+    scale_sd = {k[:-len("_scale")]: converted.pop(k)
+                for k in list(converted.keys()) if k.endswith("_scale")}
+    base_sd = converted
+
+    # scale 平行变形 ①：QKV 三分（与 weight 的 chunk(3) 同布局）
+    for k in list(scale_sd.keys()):
+        if ".attn.qkv_proj.weight" in k:
+            s = scale_sd.pop(k)
+            q, kk, v = s.chunk(3, dim=0)
+            prefix = k.replace(".attn.qkv_proj.weight", "")
+            scale_sd[f"{prefix}.attn.to_q.weight"] = q.contiguous()
+            scale_sd[f"{prefix}.attn.to_k.weight"] = kk.contiguous()
+            scale_sd[f"{prefix}.attn.to_v.weight"] = v.contiguous()
+    # scale 平行变形 ②：gated FF 两半交换（[gate;value]→[value;gate]）
+    for k in list(scale_sd.keys()):
+        if ".ff.net.0.proj.weight" in k:
+            s = scale_sd[k]
+            gate, value = s.chunk(2, dim=0)
+            scale_sd[k] = torch.cat([value, gate], dim=0).contiguous()
+    # convrot 平行变形：只改名/拆分（groupsize 是标量，不随数值变形）
+    convrot_sd = {}
+    for k, g in convrot.items():
+        nk = k
+        if nk.startswith("blocks."):
+            nk = nk.replace("blocks.", "transformer_blocks.", 1)
+        for old, new in (("token_refiner.blocks.", "token_refiner.refiner_blocks."),
+                         (".attn.out_proj.", ".attn.to_out.0."),
+                         (".mlp.fc1.", ".ff.net.0.proj."),
+                         (".mlp.fc2.", ".ff.net.2.")):
+            nk = nk.replace(old, new)
+        if ".attn.qkv_proj.weight" in nk:
+            prefix = nk.replace(".attn.qkv_proj.weight", "")
+            for sub in ("to_q", "to_k", "to_v"):
+                convrot_sd[f"{prefix}.attn.{sub}.weight"] = g
+        else:
+            convrot_sd[nk] = g
+    del convrot
+    print(f"[minimax-h3] transformer 转换完成 {time.time()-t0:.1f}s", flush=True)
+
+    with torch.device("meta"):
+        model = MiniMaxH3Transformer3DModel.from_config(cfg)
+    if _curve_table is not None:
+        _enable_adaln_curves(model, grid=int(_curve_table.shape[0]),
+                             curve_dim=int(_curve_table.shape[1]))
+        base_sd["adaln_t_table"] = _curve_table.to("cpu")
+    n_q, missing = _materialize_mixed(model, base_sd, scale_sd, "transformer",
+                                      convrot_sd=convrot_sd)
+    del base_sd, scale_sd, convrot_sd
+    if missing:
+        raise ValueError(f"transformer 缺权重 {len(missing)} 项：{missing[:5]}")
+    model.eval()
+    print(f"[minimax-h3] transformer ready（int8 动态 {n_q} 层）"
+          f" {time.time()-t0:.1f}s", flush=True)
+    return model
+
+
+def _enable_adaln_curves(model, grid=1025, curve_dim=8):
+    """Comfy-Org pruned（adaln curves）checkpoint 结构适配（2026-11-24，
+
+    为 Viggle-Animate pruned 权重加入）。pruned 格式把全模型的时间嵌入
+    换成 (grid, curve_dim) 查找表：t∈[0,1] → 表行线性插值 → 所有 adaln
+    投影直接消费 curve_dim 维向量且**不再过 SiLU**（表值已是曲线终值）。
+    与 ComfyUI 的 use_adaln_curves 分支逐字一致
+    （comfy/ldm/minimax/model.py:744-751）。time_embedder 的 4 个权重
+    在 pruned checkpoint 里保留但不参与前向（加载时过滤）。
+    """
+    import types
+    import torch
+    import torch.nn as nn
+
+    model.register_buffer(
+        "adaln_t_table",
+        torch.zeros(grid, curve_dim, dtype=torch.float32))
+    owner = model
+
+    class _CurveEmbed(nn.Module):
+        """t∈[0,1] → lerp(table[i0], table[i0+1])（ComfyUI 逐字复刻）。"""
+
+        def __init__(self):
+            super().__init__()
+            # get_parameter_dtype 需要至少一个参数
+            self.dummy = nn.Parameter(torch.zeros((), dtype=torch.float32),
+                                      requires_grad=False)
+
+        def forward(self, t):
+            table = owner.adaln_t_table
+            pos = (t.detach().to(torch.float32).clamp(0.0, 1.0)
+                   * (table.shape[0] - 1))
+            i0 = pos.floor().long().clamp(max=table.shape[0] - 2)
+            frac = (pos - i0.to(pos.dtype)).unsqueeze(-1)
+            return torch.lerp(table[i0], table[i0 + 1], frac)
+
+    model.time_proj = nn.Identity()
+    model.time_embedder = _CurveEmbed()
+
+    def _patch_adaln(mod):
+        """adaln 投影：输入维度换 curve_dim，forward 去掉 SiLU。"""
+        lin = mod.linear
+        mod.linear = nn.Linear(curve_dim, lin.out_features,
+                               bias=lin.bias is not None)
+
+        def _fwd(self, temb):
+            out = self.linear(temb.to(self.linear.weight.dtype))
+            out = out.view(-1, 6 * self.hidden_size)
+            return out.chunk(6, dim=-1)
+
+        mod.forward = types.MethodType(_fwd, mod)
+
+    for blk in model.transformer_blocks:
+        _patch_adaln(blk.adaln_proj)
+
+    # norm_out（MiniMaxH3AdaLayerNormOut）：linear 换 8 输入 + 去 SiLU
+    no = model.norm_out
+    lin = no.linear
+    no.linear = nn.Linear(curve_dim, lin.out_features,
+                          bias=lin.bias is not None)
+
+    def _norm_out_fwd(self, hidden_states, temb, timestep_indices):
+        shift, scale = self.linear(
+            temb.to(self.linear.weight.dtype)).chunk(2, dim=-1)
+        hidden_states = self.norm(hidden_states)
+        return (hidden_states
+                * (1.0 + scale.index_select(0, timestep_indices))
+                + shift.index_select(0, timestep_indices))
+
+    no.forward = types.MethodType(_norm_out_fwd, no)
+    print(f"[minimax-h3] adaln curves 模式启用（grid={grid} "
+          f"curve_dim={curve_dim}，pruned checkpoint）", flush=True)
+
+
+def _attach_lora(model, path, strength=1.0):
+    """ComfyUI 格式 turbo LoRA 手动挂载到 _Int8DequantLinear 旁路。
+
+    不走 PEFT / MiniMaxH3LoraLoaderMixin：PEFT 只认 nn.Linear（真机实测
+    '_Int8DequantLinear is not supported'），且 ComfyUI LoRA 用**融合层命名**
+    （attn.qkv_proj / mlp.fc1），需与官方转换函数同序拆分映射到 diffusers 名：
+    qkv 按输出维 chunk(3) → to_q/to_k/to_v；fc1 做 [gate;value]→[value;gate]
+    交换 → ff.net.0.proj；fc2 → ff.net.2；out_proj → attn.to_out.0。
+    缩放 = alpha / rank × strength。
+    """
+    import re
+    from safetensors import safe_open
+    pairs = {}
+    unmatched = []
+    with safe_open(path, framework="pt") as f:
+        for k in f.keys():
+            m = re.match(
+                r"diffusion_model\.(.+)\.(lora_A\.weight|lora_B\.weight|alpha)$", k)
+            if m:
+                pairs.setdefault(m.group(1), {})[m.group(2)] = f.get_tensor(k)
+    if not pairs:
+        raise ValueError(f"LoRA 文件无 ComfyUI 格式 key：{path}")
+
+    def targets(orig):
+        # ComfyUI 的 blocks.N 对应 diffusers 的 transformer_blocks.N；
+        # refiner_blocks.N 对应 token_refiner.refiner_blocks.N（真机实测命名）
+        if orig.startswith("blocks."):
+            orig = "transformer_" + orig
+        elif orig.startswith("refiner_blocks."):
+            orig = "token_refiner." + orig
+        if orig.endswith(".attn.qkv_proj"):
+            p = orig[: -len(".attn.qkv_proj")] + ".attn"
+            return [(f"{p}.to_q", 3, 0, False), (f"{p}.to_k", 3, 1, False),
+                    (f"{p}.to_v", 3, 2, False)]
+        if orig.endswith(".attn.out_proj"):
+            return [(orig[: -len(".out_proj")] + ".to_out.0", 1, 0, False)]
+        if orig.endswith(".mlp.fc1"):
+            return [(orig[: -len(".mlp.fc1")] + ".ff.net.0.proj", 1, 0, True)]
+        if orig.endswith(".mlp.fc2"):
+            return [(orig[: -len(".mlp.fc2")] + ".ff.net.2", 1, 0, False)]
+        return []
+
+    n, skipped = 0, 0
+    for orig, tensors in pairs.items():
+        A = tensors.get("lora_A.weight")  # (rank, in)
+        B = tensors.get("lora_B.weight")  # (out, rank)
+        if A is None or B is None:
+            continue
+        alpha = tensors.get("alpha")
+        scale = (float(alpha.flatten()[0]) / A.shape[0]
+                 if alpha is not None else 1.0) * strength
+        for mod_path, parts, idx, swap in targets(orig):
+            try:
+                mod = model.get_submodule(mod_path)
+            except AttributeError:
+                skipped += 1
+                unmatched.append(mod_path)
+                continue
+            if not isinstance(mod, _Int8DequantLinear):
+                skipped += 1
+                unmatched.append(mod_path)
+                continue
+            Bi = torch.chunk(B, parts, dim=0)[idx] if parts > 1 else B
+            if swap:
+                half = Bi.shape[0] // 2
+                Bi = torch.cat([Bi[half:], Bi[:half]], dim=0)
+            mod.add_lora(A, Bi, scale)
+            n += 1
+    print(f"[minimax-h3] LoRA 挂载 {n} 层（{len(pairs)} 对，跳过 {skipped}）",
+          flush=True)
+    # **未匹配 key 点名**（对齐 ComfyUI load_lora_for_models 的
+    # `NOT LOADED xxx` 告警）——静默失败是最难排查的一类问题：LoRA 看起来
+    # 挂上了、流程 success、效果却完全没变。这里把前几个未匹配层名打出来，
+    # 便于直接对着 transformer 的模块名改映射。
+    if unmatched:
+        print(f"[minimax-h3] ⚠ LoRA 有 {len(unmatched)} 个目标层未匹配"
+              f"（样例 {unmatched[:5]}）——检查 key 命名/融合层拆分映射",
+              flush=True)
+    if n == 0:
+        raise ValueError(
+            f"LoRA 未挂到任何层——key 命名与 transformer 不匹配"
+            f"（样例 {unmatched[:5]}）")
+
+
+def _attach_loras(model, lora_spec, default_scale=1.0):
+    """逗号分隔多 LoRA 挂载：'a.safetensors,b.safetensors@0.8'。
+
+    单项可带 @strength 后缀（缺省用 default_scale）。用于 akatz
+    character-swap 配方（swap LoRA + turbo8 双挂 strength 1.0）等场景。
+    """
+    for item in str(lora_spec or "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        name, _, s = item.partition("@")
+        scale = float(s) if s else float(default_scale)
+        lora_path = _require_file(
+            os.path.join(H3_DIR, "loras", name.strip()), "LoRA")
+        _attach_lora(model, lora_path, scale)
+
+
+def _build_video_vae(path, dtype):
+    """video_vae 加载。
+
+    【重大踩坑】Comfy-Org 的 int8 video_vae 是**自定义几何**（官方 klvae
+    AutoencoderKLLegacy，22 帧→6 latent 帧），与 diffusers 内置
+    AutoencoderKLMiniMaxH3（7 latent 帧，配套 H3 管道的 clip_length=17
+    chunking）**本质不兼容**——key 映射能全对上（missing=0）但 encode
+    行为不同，真机实测往返相关仅 0.23（花屏）。必须用 HF 官方仓库的
+    **diffusers 版权重**（vae/ 目录 3 分片，from_pretrained 原生加载，
+    真机实测往返相关 0.986）。
+    path：diffusers 目录（推荐）或 int8 单文件（回退，已知不兼容仅留档）。
+    """
+    from diffusers import AutoencoderKLMiniMaxH3
+
+    t0 = time.time()
+    if os.path.isdir(path):
+        import torch
+        dt = torch.bfloat16 if dtype == "bf16" else torch.float32
+        vae = AutoencoderKLMiniMaxH3.from_pretrained(path, torch_dtype=dt)
+        vae.eval()
+        print(f"[minimax-h3] video_vae ready（diffusers 原生） "
+              f"{time.time()-t0:.1f}s", flush=True)
+        return vae
+    cfg = AutoencoderKLMiniMaxH3.load_config(
+        os.path.join(H3_CONFIG_DIR, "video_vae", "config.json"))
+    raw = _dequant_safetensors(path)
+    sd = _remap_video_vae(raw)
+    del raw
+    vae = AutoencoderKLMiniMaxH3.from_config(cfg)
+    _load_dequant_and_materialize(vae, sd)
+    del sd
+    vae.eval()
+    print(f"[minimax-h3] video_vae ready {time.time()-t0:.1f}s", flush=True)
+    return vae
+
+
+def _build_audio_vae(path, dtype):
+    """官方权重（diffusers 命名，weight_g/weight_v 参数化齐整）直读。"""
+    from diffusers import AutoencoderKLMiniMaxH3Audio
+    from safetensors.torch import load_file
+
+    t0 = time.time()
+    cfg = AutoencoderKLMiniMaxH3Audio.load_config(
+        os.path.join(H3_CONFIG_DIR, "audio_vae", "config.json"))
+    vae = AutoencoderKLMiniMaxH3Audio.from_config(cfg)
+    _load_dequant_and_materialize(vae, load_file(path))
+    vae.eval()
+    print(f"[minimax-h3] audio_vae ready {time.time()-t0:.1f}s", flush=True)
+    return vae
+
+
+def _build_text_encoder(path, dtype):
+    """Qwen3VL-32B 完整加载（含 vision tower）：量化层 int8 动态推理（~26GB 常驻），
+    非量化层（embedding/norm/bias）原精度直载。"""
+    import torch
+    from transformers import Qwen3VLConfig, Qwen3VLForConditionalGeneration
+
+    t0 = time.time()
+    cfg = Qwen3VLConfig.from_pretrained(
+        os.path.join(H3_CONFIG_DIR, "text_encoder"))
+    base, scales, convrot = _split_quant_sd(path)
+    # Comfy-Org 的 TE 是**截断版**（H3 只读 hidden_states[50]，剪掉后 14 层
+    # 省 10GB+）：文件文本层 0~49 / visual 层 0~26，而官方 config 是 64 层——
+    # 按文件实际层数覆盖 config 再实例化（真机实测缺层 layers.50+ 报错）。
+    import re
+    n_text = max(int(m.group(1)) for k in base
+                 if (m := re.search(r"model\.layers\.(\d+)\.", k))) + 1
+    n_vis = max((int(m.group(1)) for k in base
+                 if (m := re.search(r"visual\.blocks\.(\d+)\.", k))),
+                default=-1) + 1
+    if getattr(cfg, "text_config", None) is not None:
+        if cfg.text_config.num_hidden_layers != n_text:
+            print(f"[minimax-h3] TE 截断版：text layers "
+                  f"{cfg.text_config.num_hidden_layers} -> {n_text}", flush=True)
+            cfg.text_config.num_hidden_layers = n_text
+    if n_vis > 0 and getattr(cfg, "vision_config", None) is not None:
+        vc = cfg.vision_config
+        for attr in ("depth", "num_hidden_layers"):
+            if getattr(vc, attr, None) is not None and getattr(vc, attr) != n_vis:
+                print(f"[minimax-h3] TE 截断版：vision {attr} "
+                      f"{getattr(vc, attr)} -> {n_vis}", flush=True)
+                setattr(vc, attr, n_vis)
+    # Comfy-Org 的 TE key 是 Qwen3VLModel 级别命名（visual.* / model.layers.*），
+    # ForConditionalGeneration 的参数路径多一层包装（model.visual.* /
+    # model.language_model.layers.*）——真机实测映射规则如下：
+    def _remap(k):
+        if k.startswith("visual."):
+            return "model." + k
+        if k.startswith("model."):
+            return "model.language_" + k
+        return k
+    base = {_remap(k): v for k, v in base.items()}
+    scales = {_remap(k): v for k, v in scales.items()}
+    convrot = {_remap(k): g for k, g in convrot.items()}
+    with torch.device("meta"):
+        # transformers API：直接构造（from_config 是 diffusers 的 ConfigMixin，
+        # transformers 模型没有——真机实测 AttributeError）
+        te = Qwen3VLForConditionalGeneration(cfg)
+    n_q, missing = _materialize_mixed(te, base, scales, "text_encoder",
+                                      zero_fill_missing=True,
+                                      convrot_sd=convrot)
+    del base, scales, convrot
+    # 截断版无 final norm——这是 Comfy-Org 的精心设计而非缺失：H3 读
+    # hidden_states[50] 需 pre-norm 语义（官方 64 层模型的中间层输出）；
+    # transformers 的 hidden_states 元组最后一项是 final norm 后的输出，
+    # 若 norm 存在，50 层模型的 hidden_states[50] 就变成 post-norm（语义错）。
+    # 置 Identity 跳过后，hidden_states[50] = layer 49 原始输出 ✓
+    lm = getattr(getattr(te, "model", None), "language_model", None)
+    if lm is not None and getattr(lm, "norm", None) is not None:
+        import torch.nn as _nn
+        lm.norm = _nn.Identity()
+        print("[minimax-h3] TE final norm -> Identity（截断版 pre-norm 语义）",
+              flush=True)
+    # diffusers 的 get_qwen3vl_prompt_embeds 有硬校验：config 层数必须 >50，
+    # 否则拒绝（它担心 50 层模型的 hidden_states[50] 是 post-norm）。但校验读的
+    # 是 config 字段而非实际模块树——我们 norm 已是 Identity，hidden_states[50]
+    # 恰为第 50 层 pre-norm 输出，与官方 64 层模型的 hidden_states[50] 语义一致
+    # （这正是 Comfy-Org 截断版的设计）。把 config 字段改回 51 通过校验。
+    if getattr(getattr(te, "config", None), "text_config", None) is not None:
+        te.config.text_config.num_hidden_layers = n_text + 1
+    # LM head 与 final norm 不随 checkpoint，missing 只许是它们
+    bad = [k for k in missing if not k.startswith(("lm_head",))]
+    bad = [k for k in bad if "norm" not in k]
+    if bad:
+        raise ValueError(f"text_encoder 缺层：{bad[:5]}")
+    te.eval()
+    print(f"[minimax-h3] text_encoder ready（int8 动态 {n_q} 层）"
+          f" {time.time()-t0:.1f}s", flush=True)
+    return te
+
+
+# ---------------------------------------------------------------------------
+# 投影 TE（ClipProj）：4B 基座 + 学习到的投影矩阵，冒充 32B 文本塔
+# ---------------------------------------------------------------------------
+# 背景（NicoLab28/ClipProj-MiniMax-H3 v3.1，真机对拍 diffusers 0.42.1）：
+#   H3 的条件 = Qwen3-VL-32B 第 50 层 hidden（维度 5120）。投影 TE 用一个
+#   4B 模型的第 `tap` 层 hidden（维度 2560）+ 一个校准出来的映射，去近似它。
+#   校准目标是 **32B 的 nvfp4-awq 版**（metadata `source`），我们跑 int8_convrot
+#   —— 实测偏移量级 ≤1%%（animede 项目的 RMS 实测 0.61~0.96%%、cosine 1.0000）。
+#
+# 为什么不在算子里自己拼 token/vision：
+#   fl2va 的 `<Picture i>: ` 标签 + vision block 拼接在 diffusers 的
+#   MiniMaxH3FL2VATextEncoderStep.__call__ 里。我们只要让
+#   `get_qwen3vl_prompt_embeds` 拿到的对象"看起来像 32B"，token 拼接逻辑就
+#   完全复用官方实现，投影只在最末端发生 —— 少一份要跟着 diffusers 改的代码。
+_PROJ_OUT_LAYER = 50          # H3 读 hidden_states[50]
+_PROJ_TAP_DEFAULT = 24        # 4B 侧取值层（v3.1 metadata 默认）
+
+
+class _HiddenStatesShim:
+    """`text_encoder.model(...)` 的返回壳：只提供 .hidden_states。"""
+
+    def __init__(self, hidden_states):
+        self.hidden_states = hidden_states
+
+
+def _load_projection(path):
+    """读 ClipProj safetensors → {'weights','biases','mean_in','std_in',
+    'mean_out','std_out','sink','tap','mlp'}。
+
+    自适应 linear / MLP 两种形态，**且自适应权重的两种内存布局**：
+      v3.1（26MB，linear）实测：`W` 是 **[d_in, d_out] = [2560, 5120]**，**无 bias**
+      v3.1-mlp（503MB）：`mlp.0.weight [32768,2560]` + `mlp.2.weight [5120,32768]`
+    两类都统一成 `F.linear` 要的 (out, in)。
+
+    维度以 `metadata.d_in/d_out` 为权威，缺失时回退到 `mean_in/mean_out`
+    的形状——比从权重形状猜可靠（权重可能是转置的）。
+    """
+    from safetensors.torch import load_file
+
+    sd = load_file(path)
+    meta = {}
+    try:  # safetensors 的 metadata 要先读 header
+        import json as _json
+        import struct
+        with open(path, "rb") as f:
+            n = struct.unpack("<Q", f.read(8))[0]
+            meta = _json.loads(f.read(n)).get("__metadata__") or {}
+    except Exception:  # noqa: BLE001 - metadata 只是提示，缺了不影响主流程
+        meta = {}
+
+    def _need(key):
+        if key not in sd:
+            raise ValueError(f"投影矩阵缺 {key}（{path}）")
+        return sd[key]
+
+    mean_in = _need("mean_in").float()
+    mean_out = _need("mean_out").float()
+    d_in = int(meta.get("d_in") or mean_in.shape[0])
+    d_out = int(meta.get("d_out") or mean_out.shape[0])
+
+    w2d = sorted(((k, v) for k, v in sd.items() if v.ndim == 2),
+                 key=lambda kv: kv[0])
+    if not w2d:
+        raise ValueError(f"投影矩阵里没有 2D 权重（{path}）")
+    n_layer = len(w2d)
+    weights, biases = [], []
+    for idx, (k, w) in enumerate(w2d):
+        w = w.float()
+        if n_layer == 1:
+            # 单层线性：目标 (d_out, d_in)
+            if tuple(w.shape) != (d_out, d_in):
+                w = w.t()
+        elif idx == 0:
+            # 第一层：输入维必须在第 1 维 → 目标 (hidden, d_in)
+            if w.shape[1] != d_in:
+                w = w.t()
+        elif idx == n_layer - 1:
+            # 最后一层：输出维必须在第 0 维 → 目标 (d_out, hidden)
+            if w.shape[0] != d_out:
+                w = w.t()
+        # 中间层不动（对称的 hidden→hidden）
+        weights.append(w.contiguous())
+        bkey = k.rsplit(".", 1)[0] + ".bias"
+        biases.append(sd[bkey].float().contiguous() if bkey in sd else None)
+
+    if tuple(weights[0].shape[1:]) != (d_in,) or \
+            tuple(weights[-1].shape[:1]) != (d_out,):
+        raise ValueError(
+            f"投影矩阵维度对不上：in={d_in} out={d_out}"
+            f" 权重={[tuple(w.shape) for w in weights]}")
+
+    tap = int(meta.get("tap") or _PROJ_TAP_DEFAULT)
+    proj = {
+        "weights": weights, "biases": biases,
+        "mean_in": mean_in, "std_in": _need("std_in").float(),
+        "mean_out": mean_out, "std_out": _need("std_out").float(),
+        "sink": sd.get("sink_out") if "sink_out" in sd else None,
+        "tap": tap, "mlp": n_layer > 1,
+        "in_dim": int(d_in), "out_dim": int(d_out),
+        "meta": meta,
+    }
+    print(f"[minimax-h3] 投影矩阵 {os.path.basename(path)}："
+          f"{'MLP' if proj['mlp'] else 'linear'} "
+          f"{d_in}→{d_out} tap={tap} "
+          f"cos_test={meta.get('cos_test', '?')} "
+          f"source={meta.get('source_model') or meta.get('source', '?')}",
+          flush=True)
+    return proj
+
+
+class _PrecomputedTextEncoder(torch.nn.Module):
+    """cond 已由上游 encode 节点算好：`.model()` 直接吐出来，不跑前向。
+
+    用途：gen 收 cond 时短路编码（同一 prompt 多次生成不重复编码）。
+    仍然完整走 diffusers 的 text_encoder block（token/vision 照常拼），
+    只是最末端不调模型 —— 这样 fl2va/ref2va 的分支处理一行都不用改。
+    """
+
+    def __init__(self, embeds, out_layer=_PROJ_OUT_LAYER):
+        super().__init__()
+        self.register_buffer("_embeds", embeds.detach().clone(), persistent=False)
+        self._out_layer = int(out_layer)
+        from types import SimpleNamespace
+        self.config = SimpleNamespace(
+            text_config=SimpleNamespace(num_hidden_layers=self._out_layer + 1))
+
+    @property
+    def dtype(self):
+        return self._embeds.dtype
+
+    def model(self, **_kwargs):
+        return _HiddenStatesShim(
+            [None] * self._out_layer + [self._embeds])
+
+
+class _ProjectedTextEncoder(torch.nn.Module):
+    """Qwen3-VL-4B + 投影矩阵，对外伪装成 Qwen3-VL-32B 的 conditioner。
+
+    契约（get_qwen3vl_prompt_embeds 只看这两条）：
+      .config.text_config.num_hidden_layers > out_layer  → 通过层数校验
+      .model(...) 返回 .hidden_states，第 out_layer 项即投影后的条件
+    """
+
+    def __init__(self, base, proj, out_layer=_PROJ_OUT_LAYER):
+        super().__init__()
+        import torch.nn as nn  # noqa: F401 - 保持与其他族的 import 风格一致
+
+        self.base = base
+        self.tap = int(proj["tap"])
+        self._out_layer = int(out_layer)
+        self._mlp = bool(proj["mlp"])
+        for i, w in enumerate(proj["weights"]):
+            self.register_buffer(f"w{i}", w, persistent=False)
+            b = proj["biases"][i]
+            self.register_buffer(f"b{i}",
+                                 b if b is not None else torch.zeros(w.shape[0]),
+                                 persistent=False)
+        self.register_buffer("mean_in", proj["mean_in"], persistent=False)
+        self.register_buffer("std_in", proj["std_in"], persistent=False)
+        self.register_buffer("mean_out", proj["mean_out"], persistent=False)
+        self.register_buffer("std_out", proj["std_out"], persistent=False)
+        if proj["sink"] is not None:
+            self.register_buffer("sink_out", proj["sink"].float(), persistent=False)
+        self.n_proj = len(proj["weights"])
+        from types import SimpleNamespace
+        # 伪装成"层数足够"的 32B：out_layer+1 让官方校验放行
+        self.config = SimpleNamespace(
+            text_config=SimpleNamespace(num_hidden_layers=self._out_layer + 1))
+
+    @property
+    def dtype(self):
+        return next(self.base.parameters()).dtype
+
+    def project(self, h):
+        """4B hidden → 归一化 → (MLP) → 反归一化 → cond。"""
+        import torch.nn.functional as F
+
+        dev = h.device
+        mean_in = self.mean_in.to(dev)
+        std_in = self.std_in.to(dev)
+        x = (h.float() - mean_in) / std_in
+        for i in range(self.n_proj):
+            w = getattr(self, f"w{i}").to(dev)
+            b = getattr(self, f"b{i}").to(dev)
+            x = F.linear(x, w, b)
+            if i < self.n_proj - 1:
+                x = F.gelu(x)
+        x = x * self.std_out + self.mean_out
+        if hasattr(self, "sink_out"):
+            # token 0 是 attention sink（发布方实现：单独赋常数）
+            x = torch.cat(
+                [self.sink_out.view(1, 1, -1).expand(x.shape[0], 1, -1),
+                 x[:, 1:]], dim=1)
+        return x
+
+    def model(self, **kwargs):
+        kwargs.pop("output_hidden_states", None)
+        # 输入按基座实际所在设备搬（上层按 _execution_device 建张量，两者未必一致）
+        import torch as _t
+        try:
+            dev = next(self.base.parameters()).device
+        except StopIteration:
+            dev = None
+        if dev is not None:
+            kwargs = {k: (v.to(dev) if _t.is_tensor(v) else v)
+                      for k, v in kwargs.items()}
+        out = self.base.model(output_hidden_states=True, **kwargs)
+        h = out.hidden_states[self.tap]
+        cond = self.project(h)
+        return _HiddenStatesShim([None] * self._out_layer + [cond])
+
+
+def _build_projected_te(proj_path, base_repo, quant="bnb-4bit", tap=0):
+    """装配投影 TE：4B 基座（可量化）+ 投影矩阵。
+
+    base_repo 可以是仓库 id 或本地目录（共享盘优先）。quant：
+      none / bnb-4bit（NF4，3.11GB）/ bnb-8bit。4B 很小，默认量化即可常驻。
+    tap>0 时覆盖矩阵自带的层号（v3.1 默认 24）。
+    """
+    import torch
+    from transformers import (Qwen3VLConfig, Qwen3VLForConditionalGeneration)
+
+    t0 = time.time()
+    if not os.path.exists(proj_path):
+        raise ValueError(f"minimax-h3: 投影矩阵不存在（{proj_path}）")
+    proj = _load_projection(proj_path)
+    if tap and int(tap) > 0:
+        proj["tap"] = int(tap)
+
+    cfg = Qwen3VLConfig.from_pretrained(base_repo)
+    quant = (quant or "none").lower()
+    kw = {"dtype": torch.bfloat16}
+    if quant.startswith("bnb"):
+        from transformers import BitsAndBytesConfig
+        kw["quantization_config"] = BitsAndBytesConfig(
+            load_in_4bit=quant.endswith("4bit"),
+            load_in_8bit=quant.endswith("8bit"),
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_compute_dtype=torch.bfloat16)
+    base = Qwen3VLForConditionalGeneration.from_pretrained(base_repo, **kw)
+    base.eval()
+    # 必须上卡：get_qwen3vl_prompt_embeds 按 `components._execution_device`（cuda）
+    # 建 input_ids/vision 张量，基座留 CPU 会在 index_select 报设备不一致
+    # （真机：`Expected all tensors to be on the same device, but got index is
+    #  on cuda:0, different from other tensors on cpu`）。
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    base = base.to(dev)
+    # 4B 的 hidden 维度必须与投影矩阵的输入维一致（防拿错矩阵）
+    hid = int(getattr(base.config, "text_config").hidden_size)
+    if hid != proj["in_dim"]:
+        raise ValueError(
+            f"投影矩阵输入维 {proj['in_dim']} 与基座 hidden {hid} 不符"
+            f"（基座选错？4B 应与 mmh3-4b-* 矩阵配对）")
+    te = _ProjectedTextEncoder(base, proj, out_layer=_PROJ_OUT_LAYER)
+    # 投影 buffer（W/mean/std/sink）默认在 CPU，必须与基座同设备，否则
+    # project() 里 `h - mean_in` 直接报 "found at least two devices"
+    te = te.to(dev)
+    # 与 32B 路径一致：挂 sentinel 让 diffusers 的设备推断拿到 cuda
+    class _ExecDeviceSentinel:
+        execution_device = "cuda"
+    te._hf_hook = _ExecDeviceSentinel()
+    print(f"[minimax-h3] 投影 TE ready（4B[{quant}] + "
+          f"{'MLP' if proj['mlp'] else 'linear'} tap={proj['tap']}）"
+          f" {time.time()-t0:.1f}s", flush=True)
+    return te
+
+
+_EXEC_DEV_PATCHED = False
+
+
+def _ensure_exec_device_robust():
+    """让 `ModularPipeline._execution_device` 在本项目的自写 offload hook 下可用。
+
+    真机报错（H3 encode 首次调用，diffusers 0.42.1）：
+      AttributeError: 'MiniMaxH3ModularPipeline' object has no attribute
+      '_execution_device'
+    根因：该 property 内部走 `_get_group_onload_device()` / `self.device`，
+    在不带 accelerate group-offload hook 的模块上抛的是 AttributeError
+    （函数契约只声明 ValueError）—— 属性访问协议因此转去 `__getattr__`，
+    最终表现为“对象没这个属性”。这里只给 property 加一层兜底：group
+    offload 场景仍走官方分支，行为不变。
+    """
+    global _EXEC_DEV_PATCHED
+    if _EXEC_DEV_PATCHED:
+        return
+    try:
+        from diffusers.modular_pipelines.modular_pipeline import ModularPipeline
+    except Exception:  # noqa: BLE001 - 非 modular 栈不应阻塞调用
+        return
+    orig = ModularPipeline.__dict__.get("_execution_device")
+    if not isinstance(orig, property):
+        return
+
+    def _robust(self):
+        try:
+            return orig.fget(self)
+        except Exception:  # noqa: BLE001
+            import torch
+            for m in getattr(self, "components", {}).values():
+                if isinstance(m, torch.nn.Module):
+                    for p in m.parameters():
+                        return p.device
+            return torch.device(
+                "cuda" if torch.cuda.is_available() else "cpu")
+
+    ModularPipeline._execution_device = property(_robust)
+    _EXEC_DEV_PATCHED = True
+    print("[minimax-h3] _execution_device 兜底已挂载", flush=True)
+
+
+def _build_tokenizer_processor():
+    """tokenizer + processor（官方 config 目录直读）。"""
+    from transformers import Qwen2TokenizerFast, Qwen3VLProcessor
+
+    tok = Qwen2TokenizerFast.from_pretrained(
+        os.path.join(H3_CONFIG_DIR, "tokenizer"))
+    proc = Qwen3VLProcessor.from_pretrained(
+        os.path.join(H3_CONFIG_DIR, "processor"))
+    return tok, proc
+
+
+def _build_schedulers(shift_video=None, shift_audio=None):
+    """双 scheduler：video shift=12.0 / audio shift=3.0（官方契约）。
+    shift 参数覆盖 config 值（shift 控动态范围/细节——官方 ComfyUI 工作流
+    的可调项；None = 官方默认）。"""
+    from diffusers import MiniMaxH3Scheduler
+
+    cfg_path = os.path.join(H3_CONFIG_DIR, "scheduler", "scheduler_config.json")
+    cfg = {}
+    if os.path.isfile(cfg_path):
+        import json as _json
+        with open(cfg_path) as f:
+            cfg = {k: v for k, v in _json.load(f).items()
+                   if not k.startswith("_")}
+    if shift_video is not None:
+        cfg["shift"] = float(shift_video)
+    sched = MiniMaxH3Scheduler.from_config(cfg) if cfg else MiniMaxH3Scheduler()
+    acfg = {"shift": float(shift_audio)} if shift_audio is not None else {}
+    audio_sched = MiniMaxH3Scheduler.from_config(acfg) if acfg \
+        else MiniMaxH3Scheduler()
+    return sched, audio_sched
+
+
+def _decode_video_reference(path):
+    """mp4 落盘文件 → VideoReference 素材（frames/fps/audio/sample_rate）。
+
+    与服务端 /audios 同风格：ffmpeg/ffprobe 子进程（无 PyAV 依赖）。
+    frames 解码为 PIL 列表（官方 VideoReference 接受 list[PIL]）；音频
+    可选（无音轨返回 None）。
+    """
+    import subprocess
+
+    from PIL import Image
+
+    # ① 几何与帧率
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=width,height,r_frame_rate",
+         "-of", "csv=p=0", path],
+        capture_output=True, text=True, timeout=60)
+    if probe.returncode != 0 or not probe.stdout.strip():
+        raise ValueError(f"ffprobe 无法解析视频: {path}: {probe.stderr[:200]}")
+    w_s, h_s, rate_s = probe.stdout.strip().split(",")
+    width, height = int(w_s), int(h_s)
+    num, _, den = rate_s.partition("/")
+    fps = float(num) / float(den) if den and float(den) else float(num)
+
+    # ② 逐帧 rgb24 裸流
+    raw = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", path,
+         "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        capture_output=True, timeout=600)
+    if raw.returncode != 0:
+        raise ValueError(f"ffmpeg 视频解码失败: {raw.stderr[:200]}")
+    frame_bytes = width * height * 3
+    n_frames = len(raw.stdout) // frame_bytes
+    if n_frames == 0:
+        raise ValueError(f"视频无有效帧: {path}")
+    frames = [
+        Image.frombytes("RGB", (width, height),
+                        raw.stdout[i * frame_bytes:(i + 1) * frame_bytes])
+        for i in range(n_frames)]
+
+    # ③ 音轨（可选）：f32le 双声道 32kHz
+    audio, sample_rate = None, None
+    snd = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", path,
+         "-vn", "-f", "f32le", "-acodec", "pcm_f32le",
+         "-ac", "2", "-ar", "32000", "-"],
+        capture_output=True, timeout=300)
+    if snd.returncode == 0 and len(snd.stdout) >= 8:
+        import numpy as np
+        import torch
+        pcm = np.frombuffer(snd.stdout, dtype=np.float32)
+        if pcm.size >= 2:
+            audio = torch.from_numpy(
+                pcm.reshape(-1, 2).T.copy())  # (2, N)
+            sample_rate = 32000
+    return {"frames": frames, "fps": fps,
+            "audio": audio, "sample_rate": sample_rate}
+
+
+def _build_references(references_json):
+    """references JSON → 官方 Reference 对象列表（ref2va 的输入构造）。
+
+    格式：[{"type": "image"|"video"|"audio", "id": "<对象仓库 id>"}]
+    顺序即语义（prompt 里的 <Picture i>/<Video k>/<Audio j> 标注按此编号）。
+    上限：9 图 + 3 视频 + 3 音频 = 12（官方 checkpoint 文档值，setup step
+    会再校验一遍）。音频参考不能单独出现。
+    """
+    import json as _json
+
+    from diffusers.modular_pipelines.minimax_h3.references import (
+        MiniMaxH3AudioReference, MiniMaxH3ImageReference,
+        MiniMaxH3VideoReference)
+
+    try:
+        spec = _json.loads(references_json)
+    except ValueError as e:
+        raise ValueError(f"minimax.h3.gen: references JSON 解析失败: {e}")
+    if not isinstance(spec, list) or not spec:
+        raise ValueError("minimax.h3.gen: references 须为非空 JSON 数组")
+
+    from app.main import store  # 延迟导入：插件注册时 main 未必就绪
+
+    refs = []
+    for i, item in enumerate(spec):
+        if not isinstance(item, dict):
+            raise ValueError(f"references[{i}] 须为对象 {{'type','id'}}")
+        rtype, rid = item.get("type"), item.get("id")
+        try:
+            if rtype == "image":
+                data = store.get(rid, "IMAGE")["data"]
+                pil = data if not isinstance(data, list) else data[0]
+                refs.append(MiniMaxH3ImageReference(image=pil))
+            elif rtype == "video":
+                path = item.get("path")
+                if path:
+                    # 落盘文件路径（POST /videos 返回的服务端路径）
+                    if not os.path.isfile(path):
+                        raise ValueError(
+                            f"references[{i}] 视频文件不存在: {path}")
+                    v = _decode_video_reference(path)
+                else:
+                    v = store.get(rid, "VIDEO")["data"]
+                    if isinstance(v, dict) and v.get("path"):
+                        # VIDEO 对象仓契约（app/video.py）：{"path","fps",
+                        # "num_frames"}，帧本体在落盘 mp4 → 按路径解码
+                        v = _decode_video_reference(v["path"])
+                    # 否则为 gen 产物的内存形态：frames/fps/audio/sample_rate
+                # strip_audio（2026-11-24，Viggle-Animate）：finetune 训练时
+                # 视频参考不带音轨（ref_audio_t=0），默认跟随；显式
+                # {"strip_audio": false} 才保留（原生 ref2va 行为）。
+                _strip = bool(item.get("strip_audio", True))
+                refs.append(MiniMaxH3VideoReference(
+                    frames=v["frames"], fps=float(v.get("fps") or 24.0),
+                    audio=None if _strip else v.get("audio"),
+                    sample_rate=None if _strip else v.get("sample_rate")))
+            elif rtype == "audio":
+                a = store.get(rid, "AUDIO")["data"]
+                refs.append(MiniMaxH3AudioReference(
+                    audio=a["audio"], sample_rate=a.get("sample_rate")))
+            else:
+                raise ValueError(
+                    f"references[{i}].type 须为 image/video/audio，"
+                    f"收到 {rtype!r}")
+        except (KeyError, TypeError) as e:
+            raise ValueError(f"references[{i}] 对象不存在或类型不对: {e}")
+    n_img = sum(1 for r in refs if r.kind == "image")
+    n_vid = sum(1 for r in refs if r.kind == "video")
+    n_aud = sum(1 for r in refs if r.kind == "audio")
+    print(f"[minimax-h3] references: {n_img} 图 + {n_vid} 视频 + "
+          f"{n_aud} 音频（上限 9/3/3）", flush=True)
+    return refs
+
+
+def _smooth_mask_temporal(mask_np, window=3):
+    """遮罩时序多数表决（消 SAM3 逐帧抖动 → 消闪动）。
+
+    (T,H,W) bool → 沿时间轴滑窗，某像素在窗口内多数帧为真才保留。
+    逐帧分割模型（SAM3）在边缘/遮挡处会有 1~2 帧的翻转，反映到 patch 级
+    就是编辑区边界跳变（真机表现为「闪动色块」）。3 帧多数表决能消掉这类
+    高频抖动，同时不抹掉真实的运动（人的位移是连续多帧的）。
+    """
+    import numpy as np
+
+    if window <= 1:
+        return mask_np
+    T = mask_np.shape[0]
+    half = window // 2
+    acc = np.zeros(mask_np.shape, dtype=np.int16)
+    for off in range(-half, half + 1):
+        idx = np.clip(np.arange(T) + off, 0, T - 1)
+        acc += mask_np[idx].astype(np.int16)
+    return acc > (window // 2) + (window % 2 == 1) - 1
+
+
+def _patchify_mask(mask_np, patch_size, threshold=0.5):
+    """(T, H, W) bool 遮罩 → packed (num_patches, 1) float32。
+
+    与官方 patchify_video_latents 同序（frame-major→row-major）。
+
+    **patch 判定用比例阈值而非 `any`**（真机修复）：旧实现「patch 内任一
+    像素为真」会让边缘 patch 的判定极度敏感——同一人物在相邻帧里某个
+    patch 命中 1 个像素就算编辑区、下一帧 0 个就不算，边界来回跳 → 画面
+    闪动。改 `mean > threshold`（默认 0.5，多数像素）后边界稳定。
+    threshold=0 等价旧的 any 行为（保留可回退）。
+    """
+    import numpy as np
+
+    pt, ph, pw = patch_size
+    T, H, W = mask_np.shape
+    if T % pt or H % ph or W % pw:
+        raise ValueError(
+            f"遮罩形状 {(T, H, W)} 与 patch {patch_size} 不整除")
+    v = mask_np.reshape(T // pt, pt, H // ph, ph, W // pw, pw)
+    v = v.transpose(0, 2, 4, 1, 3, 5)  # (T/pt, H/ph, W/pw, pt, ph, pw)
+    v = v.reshape(-1, pt * ph * pw)
+    if float(threshold) <= 0.0:
+        packed = v.any(axis=1)                      # 旧行为
+    else:
+        packed = v.mean(axis=1) > float(threshold)  # 多数表决
+    return packed.astype(np.float32)[:, None]
+
+
+def _memlog(tag):
+    import torch as _t
+    if _t.cuda.is_available():
+        print(f"[memlog] {tag}: alloc={_t.cuda.memory_allocated()/1e9:.2f}G "
+              f"reserved={_t.cuda.memory_reserved()/1e9:.2f}G", flush=True)
+
+
+def _prepare_inpaint(pipe, inpaint_video, inpaint_mask, *,
+                     soft_alpha=1.0, lock_ratio=0.0, num_steps=8,
+                     cond_aug=0.999, mask_schedule="linear",
+                     window_start=0.0, window_end=1.0,
+                     mask_threshold=0.5, mask_smooth=3, mask_feather=0,
+                     native=0, init_strength=1.0):
+    """源视频 latent + 遮罩 → packed 混合上下文（人物替换等局部编辑）。
+
+    机制（对齐 Relay/Comfy denoise-mask 语义）：denoise 每步后把遮罩外
+    latent 拉回「源 latent 加噪到当前 σ」，加噪用与生成区同一份初始噪声
+    （i==0 时从 block_state 捕获）。
+
+    源约束强度旋钮（两者可叠加，详见 _InpaintHook._mix）：
+    - soft_alpha：遮罩内生成权重（1.0=全自由；0.6=保留 40% 源结构锚姿态）
+    - lock_ratio：前 N% 步数全图锁源（0=关；0.4=前 40% 步不放开遮罩内）
+    """
+    import numpy as np
+    import torch
+    from PIL import Image
+    from diffusers.modular_pipelines.minimax_h3.before_denoise import (
+        patchify_video_latents)
+    from diffusers.modular_pipelines.minimax_h3.encoders import (
+        encode_vae_condition)
+
+    vdata = inpaint_video  # registry 已解包到对象 data 本体
+    if isinstance(vdata, dict) and vdata.get("frames"):
+        frames = list(vdata["frames"])
+    else:
+        path = (vdata or {}).get("path")
+        if not path:
+            raise ValueError("minimax.h3.gen: inpaint_video 对象无 frames/path")
+        frames = _decode_video_reference(path)["frames"]
+
+    mdata = inpaint_mask
+    if mdata is None:
+        # **全帧二次采样（V2V）**：无遮罩 → 全白（全帧都是编辑区，
+        # 源约束完全交给 soft 调度）
+        mframes = [Image.new("L", f.size, 255) for f in frames]
+    elif isinstance(mdata, dict) and mdata.get("frames"):
+        mframes = mdata["frames"]
+    elif isinstance(mdata, dict) and mdata.get("path"):
+        # 对象仓库存贮形态：VIDEO 统一落盘 mp4（{path, fps, num_frames}）
+        mframes = _decode_video_reference(mdata["path"])["frames"]
+    else:
+        raise ValueError("minimax.h3.gen: inpaint_mask 需为帧形态对象"
+                         "（video.person_mask 的输出）")
+    if len(mframes) != len(frames):
+        raise ValueError(
+            f"minimax.h3.gen: 遮罩帧数 {len(mframes)} != 源视频帧数 "
+            f"{len(frames)}（遮罩应与源视频一一对应）")
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    _memlog("inpaint-enter")
+    # 先清历史峰值的 reserved 池（真机实测：上代 gen 23.9G 峰值残留在
+    # CUDA 缓存池，alloc 仅 6.4G 但 reserved 24.5G——encode 新分配撞上
+    # 碎片直接 OOM）。empty_cache 后池回落到 ~6.5G，GPU encode 有 17G 余量。
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    _memlog("after-empty_cache")
+    vae = pipe.vae
+    pixels = torch.from_numpy(
+        np.stack([np.asarray(f) for f in frames])
+    ).permute(3, 0, 1, 2).unsqueeze(0).to(device)  # (1,3,T,H,W) uint8
+    # bf16 内联 encode（官方 encode_vae_condition 强制 fp32：全帧副本
+    # 1.7G + VAE 中间激活 fp32 峰值 ~13G——24G 卡 lease 基线 6.2G 上必爆，
+    # 真机六次 OOM 实锤差 0.7G）。bf16 峰值减半；官方收尾本就 round fp16
+    # （encoders.py:135），精度路径不变。其余步骤与官方逐项对齐。
+    seed = int(getattr(pipe, "keyframe_encode_seed", 42))
+    # **设备防御（2026-11-21，exec 1950/1952 cuda:0 and cpu）**：
+    # vae.config.latents_mean/std 在某些加载路径下是 cuda buffer（VAE
+    # 常驻 cuda），torch.tensor() 保留设备 → 与 .cpu() 后的 latents
+    # 相减即 "two devices"。as_tensor 显式钉 cpu。
+    latents_mean = torch.as_tensor(
+        vae.config.latents_mean, dtype=torch.float32,
+        device="cpu").view(1, -1, 1, 1, 1)
+    latents_std = torch.as_tensor(
+        vae.config.latents_std, dtype=torch.float32,
+        device="cpu").view(1, -1, 1, 1, 1)
+    pixel_mean = torch.tensor(
+        pipe.pixel_mean, device=device, dtype=torch.bfloat16).view(1, -1, 1, 1, 1)
+    pixel_std = torch.tensor(
+        pipe.pixel_std, device=device, dtype=torch.bfloat16).view(1, -1, 1, 1, 1)
+    pixels_f = (pixels.to(torch.bfloat16).div(255.0) - pixel_mean) / pixel_std
+    del pixels, frames
+    _memlog("pixels-bf16")
+    with torch.no_grad():
+        posterior = vae.encode(pixels_f, return_dict=False)[0]
+        latents = posterior.sample(
+            generator=torch.Generator().manual_seed(seed))
+    _memlog("encoded-bf16")
+    del pixels_f, posterior
+    latents = latents.to(torch.float16).float().cpu()
+    src_latent = (latents - latents_mean) / latents_std
+    src_latent = src_latent.to(device=device, dtype=torch.bfloat16)
+    del latents
+    # 注：vae 不能挪 CPU——pipe() 内部 reference image 的 encode
+    # （encode_vae_condition 官方 fp32 版）还要用它（设备不匹配实锤）。
+    # bf16 修复后 encode 峰值已可控，denoise 贴顶 + hook ~100MB 可过。
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    _memlog("prepared")
+
+    patch = tuple(getattr(pipe, "patch_size", (1, 2, 2)))
+    src_packed = patchify_video_latents(src_latent, patch)
+
+    # 遮罩：像素 (T,H,W) → 时间/空间对齐 latent 网格 → patchify
+    _, _, t_lat, h_lat, w_lat = src_latent.shape
+    m_np = np.stack([
+        np.asarray(f.convert("L")) > 127 for f in mframes])  # (T,H,W) bool
+    t_px = m_np.shape[0]
+    if t_px != t_lat:
+        # latent 时间轴区间映射（VAE 时间压缩非线性，膨胀遮罩容忍线性近似）
+        idx = np.linspace(0, t_px, t_lat + 1).astype(int)
+        m_lat = np.stack([
+            m_np[a:b].any(axis=0) if b > a else m_np[min(a, t_px - 1)]
+            for a, b in zip(idx[:-1], idx[1:])])
+    else:
+        m_lat = m_np
+    if m_lat.shape[1:] != (h_lat, w_lat):
+        from PIL import Image
+        m_lat = np.stack([
+            np.asarray(Image.fromarray(
+                m_lat[i].astype(np.uint8) * 255).resize(
+                    (w_lat, h_lat), resample=Image.BILINEAR)) > 127
+            for i in range(t_lat)])
+    # **时序多数表决**（消 SAM3 逐帧抖动 → 消闪动色块）
+    m_lat = _smooth_mask_temporal(m_lat, int(mask_smooth))
+    # **latent 网格软边**（消遮罩硬边导致的破碎灰块）：
+    # 对 bool 遮罩做 k 次 3×3 均值模糊再阈值化，产生 1~2 px 的过渡带，
+    # 混合时边界渐变而非硬切，视觉上不再有"贴上去"的破碎感。
+    if int(mask_feather) > 0:
+        import torch as _t
+        # (T,H,W) → (T,1,H,W)：avg_pool2d 只接受 3D/4D，把帧当 batch 维度，
+        # 每帧独立做空间模糊（只软化空间边界，不动时间轴）
+        f = _t.from_numpy(m_lat).float().unsqueeze(1)
+        for _ in range(int(mask_feather)):
+            f = _t.nn.functional.avg_pool2d(
+                f, kernel_size=3, stride=1, padding=1)
+        m_lat = (f.squeeze(1) > 0.5).numpy()
+        print(f"[minimax-h3] mask feather x{mask_feather} "
+              f"-> 覆盖率 {m_lat.mean()*100:.1f}%", flush=True)
+    mask_packed = _patchify_mask(m_lat, patch, threshold=mask_threshold)
+
+    print(f"[minimax-h3] inpaint: src {tuple(src_latent.shape)} "
+          f"packed={src_packed.shape[0]} rows, 编辑区 "
+          f"{mask_packed.mean()*100:.1f}% patches | "
+          f"native={native} "
+          f"soft={soft_alpha}→1.0 升温 lock={lock_ratio} aug={cond_aug} "
+          f"thr={mask_threshold} smooth={mask_smooth} feather={mask_feather}"
+          f"({max(1, round(num_steps * lock_ratio))}/{num_steps}步)",
+          flush=True)
+    return {"src_packed": src_packed, "mask_packed": mask_packed,
+            "noise_eps": None,
+            "soft_alpha": float(soft_alpha),
+            "lock_steps": int(round(int(num_steps) * float(lock_ratio))),
+            "num_steps": int(num_steps),
+            "cond_aug": float(cond_aug),
+            "mask_schedule": str(mask_schedule),
+            "window_start": float(window_start),
+            "window_end": float(window_end),
+            "mask_threshold": float(mask_threshold),
+            "mask_smooth": int(mask_smooth),
+            "mask_feather": int(mask_feather),
+            "native": int(native),
+            "init_strength": float(init_strength)}
+
+
+def _sched_value(ctx, step_i):
+    """按 mask_schedule 计算当前步的保留强度（0=不保留/全生成，1=全冻结）。
+
+    对应 ComfyUI `denoise_mask_function(sigma, denoise_mask, extra_options)`：
+    把「保留强度」表达为采样进度的函数。内置曲线：
+
+    - ``linear``（默认）：``soft0 → 1.0`` 线性升温
+      早期步用源结构锚住姿态，末步纯生成不留残影
+    - ``cosine``：``soft0 → 1.0`` 余弦缓入（前期锚定更久，适合姿态复杂素材）
+    - ``window``：仅在 ``[start, end]`` 进度区间内按 ``soft0`` 保留，
+      区间外完全放开——等价 Wan-Animate 2 的 pose_start_percent/
+      pose_end_percent（「动作在早期就定型，0.7 后可放松细节」）
+    - ``const``：恒为 ``soft0``（旧行为，容易留残影，仅调试用）
+    """
+    soft0 = float(ctx.get("soft_alpha", 1.0))
+    if soft0 >= 1.0 or step_i is None:
+        return soft0
+    total = max(1, int(ctx.get("num_steps", 0) or 0))
+    frac = min(1.0, max(0.0, step_i / max(1, total - 1)))
+    mode = str(ctx.get("mask_schedule", "linear")).lower()
+
+    if mode == "const":
+        return soft0
+    if mode == "cosine":
+        import math
+        w = 0.5 - 0.5 * math.cos(math.pi * frac)   # 0→1 缓入
+        return soft0 + (1.0 - soft0) * w
+    if mode == "window":
+        start = float(ctx.get("window_start", 0.0))
+        end = float(ctx.get("window_end", 1.0))
+        if frac < start or frac > end:
+            return 1.0        # 区间外：完全放开（纯生成）
+        span = max(1e-6, end - start)
+        w = min(1.0, (frac - start) / span)
+        return soft0 + (1.0 - soft0) * w
+    # linear（默认）
+    return soft0 + (1.0 - soft0) * frac
+
+
+class _InpaintHook:
+    """MiniMaxH3DenoiseLoopWrapper.loop_step 的 monkeypatch 混合器。"""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+
+    def install(self):
+        from diffusers.modular_pipelines.minimax_h3.denoise import (
+            MiniMaxH3DenoiseLoopWrapper)
+        self._cls = MiniMaxH3DenoiseLoopWrapper
+        self._orig = self._cls.loop_step
+        hook = self
+
+        def patched(loop_self, components, block_state, i, t):
+            ctx = hook.ctx
+            import torch
+            dev, dt = block_state.latents.device, block_state.latents.dtype
+            if ctx.get("_gpu_src") is None:  # 缓存：勿每步重复 H2D
+                ctx["_gpu_src"] = ctx["src_packed"].to(device=dev, dtype=dt)
+                ctx["_gpu_mask"] = torch.from_numpy(ctx["mask_packed"]).to(
+                    device=dev, dtype=dt)
+            mask_t = ctx["_gpu_mask"]
+            n_cond = int(getattr(block_state, "num_condition_video_rows", 0)
+                         or 0)
+            # latents 是 2D (rows, dim)——denoise.py:229 直切
+            # latents[nc:]（noise_pred 才是 3D (1,rows,dim)，别搞混）。
+            rows_total = block_state.latents.shape[0]
+            gen_rows = rows_total - n_cond
+            if gen_rows != ctx["src_packed"].shape[0]:
+                raise ValueError(
+                    f"inpaint: 生成行数 {gen_rows} 与源 latent "
+                    f"{ctx['src_packed'].shape[0]} 不匹配（源视频尺寸/帧数"
+                    f"须与生成参数一致）")
+            if i == 0 and ctx["noise_eps"] is None:
+                # 捕获与生成区同一份初始噪声（所有条件共用同一 RNG 流，
+                # 对齐 ComfyUI minimax `_cond_video_rows` 的注释语义）
+                ctx["noise_eps"] = block_state.latents[n_cond:].clone()
+
+            if bool(ctx.get("native", 0)):
+                # ══ 原生 inpaint（ComfyUI denoise_mask 机制的逐行移植）══
+                # 回拉钩子的根治替代：旧方案每步强制拉回保留区，但模型被
+                # 告知「所有 token 都在流 σ」——干净内容挂着噪声标签，分布
+                # 外输入导致遮罩内生成崩塌（碎玻璃/几何马赛克纹理，2020
+                # 纯 ref2va 实验证实与 LoRA 无关，根因在栈）。
+                # 原生机制三件套（comfy-src/minimax/model.py:637-700）：
+                # ① 保留行时间戳钉在 max(t, 0.999)（=cond 行的
+                #    keyframe_noise_aug，"just short of clean"）——
+                #    模型知道保留区是干净的；
+                # ② 保留行速度置零（out *= denoise_mask）——永不更新，
+                #    无需每步回拉；
+                # ③ 初始值 = aug·src+(1-aug)·noise（与钉住值语义一致）。
+                init_s = float(ctx.get("init_strength", 1.0))
+                if i == 0:
+                    aug = float(ctx.get("cond_aug", 0.999))
+                    injected = (aug * ctx["_gpu_src"]
+                                + (1.0 - aug) * ctx["noise_eps"])
+                    cur = block_state.latents[n_cond:]
+                    if init_s >= 1.0:
+                        gen_init = cur  # 纯噪声（默认）
+                    else:
+                        # **掩码背景初始化**（Wan-Animate replace 语义，
+                        # exec 1945 机制移植）：生成区从「带人形黑洞/
+                        # 马赛克的背景 latent」部分加噪起步，而不是纯
+                        # 噪声——模型看得见"被遮住的人形"，洞形引导
+                        # 姿态、马赛克块带原人物色彩统计作锚。配
+                        # inpaint_video 接 video.bg_erase(black/mosaic)。
+                        gen_init = ((1.0 - init_s) * ctx["_gpu_src"]
+                                    + init_s * ctx["noise_eps"])
+                    block_state.latents[n_cond:] = (
+                        gen_init * mask_t + injected * (1.0 - mask_t))
+                # 步前快照：step 后按行恢复（见下方"恢复"注释）
+                pre_rows = block_state.latents[n_cond:].clone()
+                # 逐行时间戳：改写本步 row_timestep_plan
+                unique_t, t_idx = block_state.row_timestep_plan[i]
+                row_t = unique_t[t_idx].clone()
+                dif = getattr(block_state, "denoiser_input_fields", None)
+                vidx = (dif.get("video_indices")
+                        if isinstance(dif, dict) else None)
+                if vidx is None:  # 兜底：video 行在打包序列最前
+                    vidx = torch.arange(rows_total, device=row_t.device)
+                gen_pos = vidx[n_cond:].to(row_t.device)
+                preserved = (mask_t.squeeze(1) < 0.5).to(row_t.device)
+                # pin 与 before_denoise 的 cond 行表达式逐字一致：
+                # max(float(t), keyframe_noise_aug=0.999)
+                row_t[gen_pos[preserved]] = max(float(t), 0.999)
+                if init_s < 1.0:
+                    # 生成行诚实标签（ComfyUI 连续 mask 语义："mask
+                    # value m puts a row at sigma = m * sigma_stream,
+                    # label = 1 - m·σ"）：行内容噪声是 init_s·σ_stream
+                    # （timesteps=1-σ 约定 → σ_stream=1-t），标签如实
+                    # 反映，避免"内容比标签干净"的分布外错配。
+                    row_t[gen_pos[~preserved]] = (
+                        1.0 - init_s * (1.0 - float(t)))
+                new_unique, new_idx = torch.unique(
+                    row_t, sorted=True, return_inverse=True)
+                block_state.row_timestep_plan[i] = (new_unique, new_idx)
+                components, block_state = hook._orig(
+                    loop_self, components, block_state, i=i, t=t)
+                # **冻结恢复**（2022 背景涂污事故修复）：loop_step 里
+                # denoiser 和 scheduler step 是顺序执行的整体，步后拿到的
+                # noise_pred 已经被消费过——"速度置零"写在步后是无效操作。
+                # 而且 t=0.999 的钉住行在 x0 形式更新 x'=r·x+(1-r)·x0_est
+                # 下仍会每步向模型重估的 x0 漂移（=背景涂污的根因）。
+                # ComfyUI 的 out *= denoise_mask 本质是"保留行零更新"，
+                # 与其等价的正确实现 = 步后把保留行恢复为步前快照。
+                lat = block_state.latents[n_cond:]
+                block_state.latents[n_cond:] = (
+                    lat * mask_t + pre_rows * (1.0 - mask_t))
+            else:
+                # **输入混合**（对齐 ComfyUI KSamplerX0Inpaint：模型前向前把
+                # 保留区拉回条件强度）——模型因此看到"保留区是干净的"，
+                # 而不是只看输出被覆盖。
+                hook._mix(block_state, components, n_cond, mask_t,
+                          sigma_idx=0, step_i=i, phase="in")
+                components, block_state = hook._orig(
+                    loop_self, components, block_state, i=i, t=t)
+                # **输出混合**：预测结果里保留区强制回到条件强度
+                hook._mix(block_state, components, n_cond, mask_t,
+                          sigma_idx=None, step_i=i, phase="out")
+            # 末步：decode 前把 VAE 挪回卡（inpaint 期间被挪 CPU 让显存）
+            if i == len(block_state.timesteps) - 1 and ctx.get("_vae_cpu"):
+                components.vae.to("cuda")
+                if getattr(components, "audio_vae", None) is not None:
+                    components.audio_vae.to("cuda")
+            return components, block_state
+
+        hook._orig = self._orig
+        self._cls.loop_step = patched
+        return self
+
+    def _mix(self, block_state, components, n_cond, mask_t, sigma_idx,
+             step_i=None, phase="out"):
+        """遮罩外拉回源轨迹；遮罩内按 soft/lock 参数调节源约束强度。
+
+        统一成一个 effective_mask 计算（遮罩内生成权重）：
+        - 硬 inpaint（soft=1.0）：eff = mask（遮罩内全自由）
+          ⚠ 真机实测：人物替换场景下姿态会严重漂移（直立施法→俯身跪伏）。
+        - **推荐档位 soft=0.7**：soft **schedule** 线性升温
+          （第0步 0.7 锚源结构 → 最后一步 1.0 纯生成）——前期锁姿态、
+          后期不留残影。⚠ 恒定 soft 会每步注入源人物轮廓→重影。
+        - 方案② lock：前 lock 步 eff = 0（全图拉回源）。
+          ⚠ 实测对 turbo 8 步蒸馏 LoRA 有害：跳过前几步破坏蒸馏轨迹
+          → 身份注入失效；且锁步结束时有重影。默认关闭，不推荐。
+        """
+        ctx = self.ctx
+        sched = components.scheduler
+        sigmas = getattr(sched, "sigmas", None)
+        if sigmas is None:
+            return
+        idx = sigma_idx if sigma_idx is not None else int(
+            getattr(sched, "_step_index", 0) or 0)
+        idx = max(0, min(int(idx), len(sigmas) - 1))
+        sig = float(sigmas[idx])
+        src = ctx["_gpu_src"]
+        # **条件注入强度（对齐 ComfyUI minimax VISUAL_COND_TIMESTEP=0.999）**
+        # ComfyUI 原话：「preserved regions run at the cond timestep, inject
+        # them at cond strength」+ `_cond_video_rows` 里
+        #   r = aug * r + (1 - aug) * noise
+        # 即保留区用**固定 aug**（0.999，几乎干净）注入，**与当前采样 σ
+        # 无关**。旧实现用 (1-σ)·src + σ·noise 会随步加噪：σ≈1 时源几乎被
+        # 噪声淹没 → 早期步丢信息 → 只能靠 soft<1 多放源进来，而恒定混合
+        # 又留残影（真机 A/B 两难）。aug 模式从根上消除这个矛盾。
+        aug = float(ctx.get("cond_aug", 0.999))
+        if aug >= 1.0:
+            injected = src
+        elif aug >= 0.0:
+            injected = aug * src + (1.0 - aug) * ctx["noise_eps"]
+        else:  # aug<0：兼容旧行为（按 sigma 加噪），供 A/B 对比
+            injected = (1.0 - sig) * src + sig * ctx["noise_eps"]
+
+        # ── 有效 mask = mask × 强度曲线（**回调化**，对齐 ComfyUI 的
+        # `denoise_mask_function(sigma, mask, ...)` 设计：mask 是 sigma 的
+        # 函数，而不是硬编码曲线。这样"何时放开保留区"可插拔，
+        # 与 Wan-Animate 2 的 pose_start_percent/pose_end_percent 同源。
+        # 内置三种曲线（mask_schedule）：
+        #   linear（默认）  soft0 → 1.0 线性升温（前期锚结构、后期纯生成）
+        #   cosine          余弦缓入，前期锚定更久
+        #   window          只在 [start,end] 区间作用，区间外完全放开
+        #                    （= Wan-Animate2 的 pose_start/end_percent 语义）
+        soft_i = _sched_value(ctx, step_i)
+        eff = mask_t * soft_i
+        # ── 方案② lock：前 N 步全图冻结（实测对 turbo 蒸馏 LoRA 有害：
+        # 跳过前几步会破坏 8 步蒸馏轨迹 → 身份注入失效，默认关闭）
+        lock_steps = int(ctx.get("lock_steps", 0) or 0)
+        if lock_steps > 0 and step_i is not None and step_i < lock_steps:
+            eff = eff * 0.0  # 全图冻结：完全跟源轨迹
+
+        cur = block_state.latents[n_cond:]
+        block_state.latents[n_cond:] = cur * eff + injected * (1.0 - eff)
+
+    def restore(self):
+        self._cls.loop_step = self._orig
+
+
+def _install_ancestral_step(pipe, eta, s_noise=1.0):
+    """把 pipe.scheduler.step 换成 ancestral（ComfyUI er_sde 语义）版本。
+
+    动机：H3 官方/akatz 人物替换配方用 er_sde（Euler 随机搅动）——
+    纯 Euler η=0 的确定性轨迹里，遮罩内生成被 patch 硬边界反复"纠正"，
+    高频妥协纹理（碎片/豹纹）没有机会在多步间重新协商。ancestral
+    每步注入新噪声，让各块反复重试（k-diffusion sample_euler_ancestral）。
+
+    数学（对齐 k-diffusion get_ancestral_step，适配 H3 的 data-ward
+    velocity：denoised = x + σ_t·v，σ∈[0,1]，x=(1-σ)·x0+σ·ε）：
+      σ_up   = min(σ_next, η·√(σ_next²·(σ²−σ_next²)/σ²))
+      σ_down = √(σ_next² − σ_up²)      # 确定性段只走到 σ_down
+      x'     = (σ_down/σ)·x + (1−σ_down/σ)·x0   # Euler 混合（同原式）
+      x_next = x' + σ_up·ε_new          # 补新噪声
+    方差守恒 σ_down²+σ_up²=σ_next²，边际分布与确定性版一致——
+    只改变"路径"，不改变目标噪声水平。末步 σ_next=0 自动退化为纯 Euler。
+    只换视频 scheduler；audio_scheduler 保持确定性（音频不需要搅动）。
+    """
+    import torch
+    sched = pipe.scheduler
+    orig_step = sched.step
+    eta = float(eta)
+    s_noise = float(s_noise)
+
+    def ancestral_step(model_output, timestep, sample, return_dict=False):
+        if not isinstance(timestep, torch.Tensor):
+            timestep = torch.tensor(timestep, dtype=sample.dtype,
+                                    device=sample.device)
+        timestep = timestep.to(device=sample.device, dtype=sample.dtype)
+        if sched._step_index is None:
+            sched._step_index = (sched.index_for_timestep(timestep)
+                                 if sched._begin_index is None
+                                 else sched._begin_index)
+        sft = 1 - timestep
+        while sft.ndim < sample.ndim:
+            sft = sft.unsqueeze(-1)
+        denoised = sample + sft * model_output
+        cd = (torch.float32 if sample.dtype in (torch.float16, torch.bfloat16)
+              else sample.dtype)
+        sig = float(sched.sigmas[sched._step_index])
+        sig_n = float(sched.sigmas[sched._step_index + 1])
+        s_up = 0.0
+        s_down = sig_n
+        if eta > 0.0 and sig_n > 0.0 and sig > sig_n:
+            s_up = min(sig_n, eta * (sig_n ** 2 * (sig ** 2 - sig_n ** 2)
+                                     / sig ** 2) ** 0.5)
+            s_down = (sig_n ** 2 - s_up ** 2) ** 0.5
+        ratio = s_down / sig
+        prev = (ratio * sample.to(cd)
+                + (1.0 - ratio) * denoised.to(cd))
+        if s_up > 0.0:
+            prev = prev + s_noise * s_up * torch.randn(
+                prev.shape, dtype=cd, device=prev.device)
+        prev = prev.to(dtype=sample.dtype)
+        sched._step_index += 1
+        return (prev,)
+
+    sched.step = ancestral_step  # 实例属性遮蔽类方法，restore 用 orig 恢复
+    return sched, orig_step
+
+
+def _sz_path(p):
+    """文件/目录体积（目录递归 walk）。"""
+    if os.path.isdir(p):
+        return sum(os.path.getsize(os.path.join(dp, f))
+                   for dp, _, fs in os.walk(p) for f in fs)
+    return os.path.getsize(p)
+
+
+def _arm_offload(module, device, offload, name):
+    """逐层 offload hook + _execution_device sentinel 一体化挂载。
+
+    sentinel：diffusers 靠组件的 _hf_hook.execution_device 推断执行设备
+    （真机读源码确认）；没有 _hf_hook 的组件会回落 pipe.device=cpu →
+    input_ids 留在 cpu 撞上已上卡的 embedding（index_select 设备冲突）。
+    挂 sentinel 指明 cuda；无 pre_forward 属性，encoders.py 的手动 hook
+    触发安全跳过。
+    """
+    if device.type != "cuda":
+        return module
+    if offload == "sequential":
+        module = _sequential_offload(module, device, name)
+
+    class _ExecDeviceSentinel:
+        execution_device = "cuda"
+    module._hf_hook = _ExecDeviceSentinel()
+    return module
+
+
+def register(registry):
+    def _cond_apply(pipe, cond, references, image, last_image, height, width,
+                    op_name="minimax.h3.gen"):
+        """cond 校验 + 应用（预编码 / Viggle 冻结文本），返回 (prompt, restore_fn)。
+
+        cond 是 h3-text-encode 的唯一产物——gen/sample 自身不再带编码路径
+        （职责拆分：编码=encode，采样=gen/sample，解码=gen/decode）。
+        restore_fn 必须在 finally 里调用（恢复 text_encoder 与冻结类补丁，
+        异常也不能残留——否则后续执行会拿上一轮的 embeds 当条件）。
+        """
+        import collections as _cl
+
+        import torch
+
+        if cond is None:
+            raise ValueError(
+                f"{op_name}: cond 必填（接 h3-text-encode 的 cond 输出；"
+                "编码职责已从本算子移除）")
+        if not isinstance(cond, dict) or cond.get("kind") != "h3":
+            raise ValueError(
+                f"{op_name}: cond 不是 h3 编码产物"
+                "（须来自 minimax.h3.encode）")
+        cmode = cond.get("mode")
+        if cmode == "ref2va" and not references:
+            raise ValueError(
+                f"{op_name}: cond 是 ref2va 编码，本次未给 references")
+        if cmode == "fl2va" and image is None and last_image is None:
+            raise ValueError(
+                f"{op_name}: cond 是 fl2va 编码，本次未给 image/last_image")
+        for _k, _gv in (("height", height), ("width", width)):
+            _cv, _gv = int(cond.get(_k) or 0), int(_gv or 0)
+            if _cv and _gv and _cv != _gv:
+                raise ValueError(
+                    f"{op_name}: cond 的 {_k}={_cv} 与本次 {_k}={_gv} 不一致"
+                    "（keyframe 的 vision token 数会变，条件失效）")
+        prompt = cond.get("prompt") or ""
+        if not prompt:
+            raise ValueError(f"{op_name}: cond 缺 prompt 原文")
+        _ensure_exec_device_robust()
+        restore_te = pipe.text_encoder
+        restore_frozen = None
+        if cond.get("frozen"):
+            # **冻结文本（Viggle-Animate，2026-11-24）**：ref2va 文本
+            # 编码块会把参考像素过 Qwen3-VL 视觉编码器拼进呈现（124 帧
+            # 视频参考直接 OOM，且与 Viggle finetune 训练分布不符——
+            # 训练时参考只以 VAE latent 行进入 transformer，文本侧是
+            # 固定 362 token）。类级补丁绕过整个块：prompt_embeds/tags
+            # 直接用冻结文件。参考的 VAE 编码在独立的
+            # Ref2VAReferenceEncoderStep 照常运行。
+            from diffusers.modular_pipelines.minimax_h3.encoders import (
+                MiniMaxH3Ref2VATextEncoderStep)
+            _fz_emb = cond["prompt_embeds"]
+            _fz_tag = cond.get("text_token_tags")
+            _orig_step_call = MiniMaxH3Ref2VATextEncoderStep.__call__
+
+            def _frozen_step_call(self, components, state,
+                                  _e=_fz_emb, _t=_fz_tag):
+                bs = self.get_block_state(state)
+                # 与正常路径同口径：embeds 搬到执行设备 + conditioner
+                # dtype（exec 2046 的 mat1 cpu/cuda 冲突教训）
+                _dev = getattr(components, "_execution_device", "cpu")
+                _dt = components.text_encoder.dtype
+                bs.prompt_embeds = _e.to(device=_dev, dtype=_dt)
+                bs.text_token_tags = (
+                    _t if _t is not None else
+                    torch.ones(_e.shape[-2], dtype=torch.long))
+                self.set_block_state(state, bs)
+                return components, state
+
+            MiniMaxH3Ref2VATextEncoderStep.__call__ = _frozen_step_call
+            # 参考 VAE 编码的官方 fp32 路径在长视频参考下必 OOM
+            # （exec 2049：124 帧驱动视频 encode_vae_condition 峰值
+            # ~13G+）。换 bf16 变体——与 inpaint 的 exec 1953 同款
+            # 修复：官方收尾本就 round fp16，数值口径不变。
+            from diffusers.modular_pipelines.minimax_h3 import (
+                encoders as _h3_enc_mod)
+            _orig_evc = _h3_enc_mod.encode_vae_condition
+
+            def _evc_bf16(vae, pixels, pixel_mean, pixel_std,
+                          encode_seed=42):
+                latents_mean = torch.tensor(
+                    vae.config.latents_mean).view(1, -1, 1, 1, 1)
+                latents_std = torch.tensor(
+                    vae.config.latents_std).view(1, -1, 1, 1, 1)
+                pixel_mean = torch.tensor(
+                    pixel_mean, device=pixels.device).view(1, -1, 1, 1, 1)
+                pixel_std = torch.tensor(
+                    pixel_std, device=pixels.device).view(1, -1, 1, 1, 1)
+                pixels = ((pixels.to(torch.bfloat16).div(255.0)
+                           - pixel_mean.to(torch.bfloat16))
+                          / pixel_std.to(torch.bfloat16))
+                print(f"[minimax-h3] ref encode 输入 "
+                      f"{tuple(pixels.shape)} {pixels.dtype}，编码前 "
+                      f"alloc={torch.cuda.memory_allocated() / 2**30:.2f}G "
+                      f"reserved={torch.cuda.memory_reserved() / 2**30:.2f}G",
+                      flush=True)
+                with torch.no_grad():
+                    # exec 2056 实锤：缺 no_grad 时逐 chunk 中间激活
+                    # 被梯度图挂住累积 → 15G 平台 → 尾 chunk OOM
+                    posterior = vae.encode(pixels, return_dict=False)[0]
+                    latents = posterior.sample(
+                        generator=torch.Generator().manual_seed(
+                            encode_seed))
+                latents = latents.to(torch.float16).float().cpu()
+                return (latents - latents_mean) / latents_std
+
+            _h3_enc_mod.encode_vae_condition = _evc_bf16
+            # 参考编码步外包 empty_cache（exec 2054 实锤：pipe 内
+            # 参考编码撞上碎片化 reserved 池，23.3G OOM——inpaint 的
+            # 同款编码在 empty_cache 后 6.5G 基线可过）
+            from diffusers.modular_pipelines.minimax_h3.encoders import (
+                MiniMaxH3Ref2VAReferenceEncoderStep)
+            _orig_refenc_call = (
+                MiniMaxH3Ref2VAReferenceEncoderStep.__call__)
+
+            def _refenc_call_cached(self, components, state):
+                torch.cuda.empty_cache()
+                try:
+                    return _orig_refenc_call(self, components, state)
+                finally:
+                    torch.cuda.empty_cache()
+
+            MiniMaxH3Ref2VAReferenceEncoderStep.__call__ = (
+                _refenc_call_cached)
+            # **画布口径对齐 Viggle 训练布局**（exec 2049~2057 连串
+            # OOM 的总根因）：diffusers setup 把参考视频归一到**发布
+            # 画布**（短边 768 / max_pixels 768×1344；图 2048 短边），
+            # 768×1344×124 帧的 VAE encode 在 24G 卡结构性必爆。
+            # Viggle（ComfyUI）训练时参考嵌在**目标画布短边**上——
+            # 按目标尺寸覆盖三配置，显存与训练分布双赢。
+            _th, _tw = int(height or 0), int(width or 0)
+            _cfg_backup = {}
+            if _th and _tw:
+                _se = min(_th, _tw)
+                for _ck, _cv in (
+                        ("canvas_short_edge", _se),
+                        ("canvas_max_pixels", _th * _tw),
+                        ("reference_image_short_edge", _se)):
+                    try:
+                        _cfg_backup[_ck] = pipe.config.get(_ck)
+                    except Exception:
+                        _cfg_backup[_ck] = getattr(pipe.config, _ck, None)
+                    # FrozenDict 双重存储（dict 项 + 实例属性），
+                    # setup 走的是属性访问——两处都必须直接绕过
+                    # __setitem__/__setattr__ 的 frozen 检查写
+                    _cl.OrderedDict.__setitem__(pipe.config, _ck, _cv)
+                    object.__setattr__(pipe.config, _ck, _cv)
+                print(f"[minimax-h3] 参考画布对齐目标：短边 {_se} "
+                      f"max_pixels {_th * _tw}（Viggle 布局）", flush=True)
+
+            def _restore_frozen():
+                try:
+                    from diffusers.modular_pipelines.minimax_h3.encoders \
+                        import MiniMaxH3Ref2VATextEncoderStep
+                    MiniMaxH3Ref2VATextEncoderStep.__call__ = _orig_step_call
+                    from diffusers.modular_pipelines.minimax_h3 import (
+                        encoders as _h3_enc_mod2)
+                    _h3_enc_mod2.encode_vae_condition = _orig_evc
+                    MiniMaxH3Ref2VAReferenceEncoderStep.__call__ = (
+                        _orig_refenc_call)
+                    for _ck, _cv in _cfg_backup.items():
+                        if _cv is None:
+                            continue
+                        _cl.OrderedDict.__setitem__(pipe.config, _ck, _cv)
+                        object.__setattr__(pipe.config, _ck, _cv)
+                except Exception:
+                    pass
+
+            restore_frozen = _restore_frozen
+            print(f"[minimax-h3] {op_name} 用冻结文本 cond（tokens="
+                  f"{cond.get('num_text_tokens')}，TE/呈现全跳过，"
+                  f"参考 VAE 编码 bf16）", flush=True)
+        else:
+            pipe.text_encoder = _PrecomputedTextEncoder(
+                cond["prompt_embeds"])
+            print(f"[minimax-h3] {op_name} 用预编码 cond（{cmode} "
+                  f"tokens={cond.get('num_text_tokens')}）", flush=True)
+
+        def _restore():
+            # 预编码 cond 的临时 text_encoder 必须恢复（异常也不能残留，
+            # 否则后续执行会拿上一轮的 embeds 当条件）
+            pipe.text_encoder = restore_te
+            if restore_frozen is not None:
+                restore_frozen()
+
+        return prompt, _restore
+
+    def _gen_execute(pipe, prompt, image, last_image, num_frames, seed, steps,
+                     references, height, width, inpaint_video, inpaint_mask,
+                     inpaint_soft, inpaint_lock, inpaint_aug, inpaint_native,
+                     inpaint_init, mask_schedule, window_start, window_end,
+                     mask_threshold, mask_smooth, mask_feather,
+                     sampler, eta, out_keys, op_name="minimax.h3.gen"):
+        """采样公共体（gen/sample 共享）：ref 校验 → inpaint 准备 → 帧数对齐
+        → pipe 执行（er_sde / inpaint hook）→ 返回 (out, seed, aligned)。"""
+        import random
+
+        import torch
+        from diffusers.modular_pipelines.minimax_h3.modular_pipeline import (
+            align_num_frames)
+
+        # ref2va：references JSON 列表 [{'type':'image|video|audio','id':'<对象id>'}]
+        # —— 与 image/last_image 互斥（官方 Auto blocks 的分流优先级是
+        # references > keyframes > 纯文本）
+        refs = _build_references(references) if references else None
+        if refs and (image is not None or last_image is not None):
+            raise ValueError(
+                f"{op_name}: references 与 image/last_image 互斥"
+                "（ref2va 与 fl2va 是两个 checkpoint 分区）")
+        if refs and getattr(pipe, "transformer_ref", None) is None:
+            raise ValueError(
+                f"{op_name}: 当前模型不是 ref2va 装配"
+                "（load 时 transformer 需选 *_ref2va_* 权重）")
+
+        # 局部编辑（人物替换）：源视频 latent + SAM 遮罩 → denoise 每步
+        # 遮罩外拉回源轨迹（Relay denoise-mask 语义）。尺寸/帧数必须与
+        # 生成参数一致（hook 首次调用时校验行数）。
+        # 只给 inpaint_video 不给遮罩 = **全帧二次采样（V2V）**：遮罩
+        # 按全白处理，配合 inpaint_soft + mask_schedule=const 控制重绘
+        # 强度——无裁切/贴回接缝，治 FaceFix 裁片方案的边界闪动。
+        inpaint_ctx = None
+        if inpaint_video is not None:
+            # **mmgp 默认设备污染（2026-11-21 三连崩根因实锤）**：
+            # Kontext 的 mmgp profile 结束时 torch.set_default_device(
+            # 'cuda')（offload.py:3920，故意保留）→ 进程内后续所有
+            # torch.tensor(list)（无 device 参数）产出 cuda tensor——
+            # 官方 encode_vae_condition 的 latents_mean 因此变 cuda，
+            # 与 .cpu() 的 latents 相减报 "two devices"（1950/1952/1954
+            # 三连）。H3 自己的 tensor 创建全带显式 device，恢复 cpu 安全。
+            torch.set_default_device("cpu")
+            # **官方 encode_vae_condition 同款坑（exec 1953 完整栈实锤）**：
+            # diffusers 在某些加载路径把 vae.config.latents_mean/std 物化
+            # 成 cuda buffer（VAE 常驻 cuda），官方 `torch.tensor(config.
+            # latents_mean)` 保留 cuda → 与 .cpu() 后的 latents 相减报
+            # "two devices cuda:0 and cpu"。钉回 list（幂等）。
+            def _to_float_list(_v, _name):
+                if isinstance(_v, torch.Tensor):
+                    return _v.detach().cpu().tolist(), "tensor"
+                if isinstance(_v, (list, tuple)):
+                    out, dirty = [], False
+                    for _x in _v:
+                        if isinstance(_x, torch.Tensor):
+                            out.append(float(_x.detach().cpu()))
+                            dirty = True
+                        else:
+                            out.append(float(_x))
+                    if dirty:
+                        return out, "list-of-tensor"
+                return _v, None
+            for _attr in ("latents_mean", "latents_std"):
+                _v = getattr(pipe.vae.config, _attr, None)
+                _nv, _kind = _to_float_list(_v, _attr)
+                if _kind:
+                    setattr(pipe.vae.config, _attr, _nv)
+                    print(f"[minimax-h3] vae.config.{_attr} 钉回 float list"
+                          f"（原为 {_kind}）", flush=True)
+                else:
+                    print(f"[minimax-h3] vae.config.{_attr} 类型 "
+                          f"{type(_v).__name__}（无需修）", flush=True)
+            inpaint_ctx = _prepare_inpaint(
+                pipe, inpaint_video, inpaint_mask,
+                soft_alpha=inpaint_soft, lock_ratio=inpaint_lock,
+                num_steps=int(steps), cond_aug=inpaint_aug,
+                mask_schedule=mask_schedule, window_start=window_start,
+                window_end=window_end, mask_threshold=mask_threshold,
+                mask_smooth=mask_smooth, mask_feather=mask_feather,
+                native=inpaint_native, init_strength=inpaint_init)
+
+        seed = seed if seed >= 0 else random.randint(0, 2**32 - 1)
+        gen = torch.Generator(device="cpu").manual_seed(seed)
+
+        # 帧数对齐（17n+5，视频 VAE 的 chunk 契约；5~15 秒 = 125~365 帧）
+        aligned = align_num_frames(int(num_frames), 17, 5)
+        if aligned != num_frames:
+            print(f"[minimax-h3] num_frames {num_frames} -> {aligned}"
+                  "（17n+5 对齐）", flush=True)
+        secs = aligned / H3_FPS
+        if not (pipe.min_duration - 1e-6 <= secs <=
+                pipe.max_duration + 1e-6):
+            raise ValueError(
+                f"{op_name}: 时长 {secs:.1f}s 超出 H3 范围 "
+                f"[{pipe.min_duration:g}, {pipe.max_duration:g}] 秒")
+
+        kwargs = {"prompt": prompt, "num_frames": aligned,
+                  "num_inference_steps": int(steps), "generator": gen}
+        if refs:
+            kwargs["references"] = refs
+        if image is not None:
+            kwargs["image"] = image
+        if last_image is not None:
+            kwargs["last_image"] = last_image
+        # 画布自定义（0=官方默认 16:9 768p；须 32 的倍数，总量 ≤ 768×1344）
+        if int(height) > 0:
+            kwargs["height"] = int(height)
+        if int(width) > 0:
+            kwargs["width"] = int(width)
+
+        job = execution.current()
+        if job is not None:
+            job.set_progress(0, 3)  # 粗粒度阶段：encode/denoise/decode
+
+        if execution.check_cancelled is not None:
+            execution.check_cancelled()
+        # er_sde（ComfyUI 官方人物替换配方的采样器）：把视频 scheduler
+        # 的 step 换成 ancestral 版本（末步自动退化为 Euler）。
+        sampler = str(sampler or "euler").lower()
+        anc = None
+        if sampler in ("er_sde", "ancestral", "euler_ancestral"):
+            anc = _install_ancestral_step(pipe, eta=float(eta))
+            print(f"[minimax-h3] sampler=er_sde eta={float(eta):g}（视频路，"
+                  f"音频保持确定性）", flush=True)
+        try:
+            if inpaint_ctx is not None:
+                hook = _InpaintHook(inpaint_ctx).install()
+                try:
+                    out = pipe(output=out_keys, **kwargs)
+                finally:
+                    hook.restore()
+            else:
+                out = pipe(output=out_keys, **kwargs)
+        except Exception:
+            import traceback as _tb
+            print(f"[minimax-h3] {op_name} 异常完整栈：" + chr(10)
+                  + _tb.format_exc(), flush=True)
+            raise
+        finally:
+            if anc is not None:
+                anc[0].step = anc[1]  # 恢复确定性 scheduler.step
+        if execution.check_cancelled is not None:
+            execution.check_cancelled()
+        return out, seed, aligned
+
+
+    import os as _os
+
+    registry = _VersionedRegistry(registry, OP_VERSION)
+
+    @registry.register(
+        "h3.lora_load",
+        inputs={"model": "MODEL", "lora": "STRING", "lora_scale": "FLOAT"},
+        outputs={"lora_config": "STRING"},
+        description="H3 LoRA 统一入口（配置校验 + 归一化，独立节点版）。"
+                    "lora 支持逗号分隔多挂，每项可带 @强度："
+                    "'minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors@1.0,"
+                    "h3_character_swap_v1.5.safetensors@1.0'。输出配置串接到"
+                    " minimax-h3-transformer-load 的 lora 参数（直接填，"
+                    "真正的合并发生在 TrLoad 装配时）。akatz character-swap "
+                    "官方配方：Ref2VA INT8 base + swap_v1.5@1.0 + "
+                    "fl2v_turbo_8step@1.0，8 步 CFG1。")
+    def _op_lora_load(model=None, lora="", lora_scale=1.0):
+        items = []
+        for raw in str(lora or "").split(","):
+            raw = raw.strip()
+            if not raw:
+                continue
+            # 语法：name@strength（H3 惯例 @；也兼容 :strength）
+            path, _, st = raw.rpartition("@")
+            if not path or "@" not in raw:
+                path, st = raw, ""
+            if not st:
+                path, _, st2 = raw.rpartition(":")
+                if path and "." in st2:
+                    try:
+                        st = str(float(st2))
+                    except ValueError:
+                        path, st = raw, ""
+                else:
+                    path, st = raw, ""
+            try:
+                sc = float(st) if st else float(lora_scale)
+            except ValueError:
+                path, sc = raw, float(lora_scale)
+            p = path if _os.path.isabs(path) else _os.path.join(
+                H3_DIR, "loras", path.strip())
+            if not _os.path.isfile(p):
+                raise FileNotFoundError(f"h3.lora_load: LoRA 不存在: {p}")
+            items.append(f"{_os.path.basename(p)}@{sc:g}")
+        cfg = ",".join(items)
+        print(f"[h3.lora_load] {len(items)} 项 -> {cfg[:200]}", flush=True)
+        return {"lora_config": cfg}
+
+
+
+    # ============ 拆分装配算子（SD 风：组件各自加载/设置，pipe 组装）============
+    # 缓存键带组件前缀（minimax-h3:tr:/te:/vae:/pipe:），与一体版
+    # minimax-h3:<...> 互不冲突。组件常驻 model_manager LRU（跨执行复用：
+    # 换 VAE 不重装 32GB transformer）。pipe est=0——组件已各自记账，不重复计。
+
+    @registry.register(
+        "minimax.h3.transformer_load",
+        inputs={"transformer": "STRING", "lora": "STRING",
+                "lora_scale": "FLOAT", "dtype": "STRING", "offload": "STRING"},
+        outputs={"transformer": "TRANSFORMER"},
+        description="H3 transformer 组件加载（int8 反量化 + 可选 LoRA + 逐层 "
+                    "offload + sentinel）。文件名含 ref2va 自动标记参考分区")
+    def _op_tr_load(transformer="minimax_h3_fl2va_int8_convrot.safetensors",
+                    lora="", lora_scale=1.0, dtype="bf16", offload="sequential"):
+        import torch
+
+        key = f"minimax-h3:tr:{transformer}|{lora}@{lora_scale}|{dtype}|{offload}"
+        models = _models()
+        if key in models._pipes:
+            return {"transformer": models.get(key)}
+        tr_path = _require_file(
+            os.path.join(H3_DIR, "diffusion_models", transformer), "transformer")
+        t0 = time.time()
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        m = _build_transformer(tr_path, dtype)
+        if lora:
+            _attach_loras(m, lora, float(lora_scale))
+        m = _arm_offload(m, device, offload, "transformer")
+        est = _sz_path(tr_path)
+        print(f"[minimax-h3] transformer ready {time.time()-t0:.1f}s "
+              f"({'ref2va' if 'ref2va' in transformer else 'fl2va/t2va'})",
+              flush=True)
+        return {"transformer": _register(
+            key, {"model": m, "is_ref": "ref2va" in transformer},
+            est, "MiniMaxH3Transformer3DModel", offload_mode=offload)}
+
+    @registry.register(
+        "minimax.h3.te_load",
+        inputs={"text_encoder": "STRING", "dtype": "STRING",
+                "offload": "STRING", "te_proj": "STRING",
+                "te_proj_base": "STRING", "te_proj_quant": "STRING",
+                "te_proj_tap": "INT"},
+        outputs={"text_encoder": "TEXT_ENCODER"},
+        description="H3 文本塔组件加载：默认 Qwen3VL-32B int8（+逐层 offload）。"
+                    "te_proj 非空则改用**投影 TE**（Qwen3-VL-4B + ClipProj 投影"
+                    "矩阵冒充 32B）：磁盘/内存 27GB→3.6GB，代价是 prompt 细部"
+                    "指定会丢（发布方 cos_test 0.81，视频锐度实测 −2%）。"
+                    "投影 TE 是**原理性近似**，不能用同 seed 逐字节一致验证")
+    def _op_te_load(text_encoder="qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+                    dtype="bf16", offload="sequential", te_proj="",
+                    te_proj_base="Qwen/Qwen3-VL-4B-Instruct",
+                    te_proj_quant="bnb-4bit", te_proj_tap=0):
+        import torch
+
+        te_proj = (te_proj or "").strip()
+        if te_proj:
+            key = (f"minimax-h3:te-proj:{te_proj}|{te_proj_base}"
+                   f"|{te_proj_quant}|{te_proj_tap}")
+            models = _models()
+            if key in models._pipes:
+                return {"text_encoder": models.get(key)}
+            proj_path = _resolve_proj(te_proj)
+            base = _resolve_base(te_proj_base)
+            t0 = time.time()
+            m = _build_projected_te(proj_path, base, te_proj_quant, te_proj_tap)
+            tok, proc = _build_tokenizer_processor()
+            est = _sz_path(proj_path) + _sz_path(base)
+            print(f"[minimax-h3] text encoder（投影）ready {time.time()-t0:.1f}s",
+                  flush=True)
+            return {"text_encoder": _register(
+                key, {"model": m, "tokenizer": tok, "processor": proc,
+                      "is_proj": True, "proj_tap": int(te_proj_tap or 0)},
+                est, "Qwen3VLProjectedTextEncoder", offload_mode="none")}
+
+        key = f"minimax-h3:te:{text_encoder}|{dtype}|{offload}"
+        models = _models()
+        if key in models._pipes:
+            return {"text_encoder": models.get(key)}
+        te_path = _require_file(
+            os.path.join(H3_DIR, "text_encoders", text_encoder), "text_encoder")
+        t0 = time.time()
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        m = _build_text_encoder(te_path, dtype)
+        tok, proc = _build_tokenizer_processor()
+        m = _arm_offload(m, device, offload, "text_encoder")
+        est = _sz_path(te_path)
+        print(f"[minimax-h3] text encoder ready {time.time()-t0:.1f}s",
+              flush=True)
+        return {"text_encoder": _register(
+            key, {"model": m, "tokenizer": tok, "processor": proc,
+                  "is_proj": False},
+            est, "Qwen3VLTextEncoder", offload_mode=offload)}
+
+    @registry.register(
+        "minimax.h3.vae_load",
+        inputs={"video_vae": "STRING", "audio_vae": "STRING",
+                "dtype": "STRING", "device": "STRING"},
+        outputs={"vae": "VAE"},
+        description="H3 双 VAE 组件加载（video diffusers 目录优先 + audio 官方权"
+                    "重）。device=cuda 上卡常驻（decode 快一个量级）；cpu 省显存")
+    def _op_vae_load(video_vae="vae-diffusers",
+                     audio_vae="minimax_h3_audio_vae_official.safetensors",
+                     dtype="bf16", device="cuda"):
+        import torch
+
+        key = f"minimax-h3:vae:{video_vae}|{audio_vae}|{dtype}|{device}"
+        models = _models()
+        if key in models._pipes:
+            return {"vae": models.get(key)}
+        vae_path = os.path.join(H3_DIR, video_vae)
+        if not os.path.isdir(vae_path):
+            vae_path = _require_file(
+                os.path.join(H3_DIR, "vae", video_vae), "video_vae")
+        avae_path = _require_file(
+            os.path.join(H3_DIR, "vae", audio_vae), "audio_vae")
+        t0 = time.time()
+        dev = torch.device(
+            "cuda" if (device == "cuda" and torch.cuda.is_available()) else "cpu")
+        v = _build_video_vae(vae_path, dtype)
+        a = _build_audio_vae(avae_path, dtype)
+        if dev.type == "cuda":
+            v = v.to(dev)
+            a = a.to(dev)
+        est = _sz_path(vae_path) + _sz_path(avae_path)
+        print(f"[minimax-h3] VAE ready {time.time()-t0:.1f}s ({dev})",
+              flush=True)
+        return {"vae": _register(key, {"video": v, "audio": a}, est, "H3VAEs")}
+
+    @registry.register(
+        "minimax.h3.pipe",
+        inputs={"transformer": "TRANSFORMER", "text_encoder": "TEXT_ENCODER",
+                "vae": "VAE", "shift_video": "FLOAT", "shift_audio": "FLOAT"},
+        outputs={"model": "MODEL"},
+        description="H3 管道组装（register_components + 双 scheduler）。"
+                    "shift_video/audio 默认官方 12.0/3.0——shift 控动态范围")
+    def _op_pipe(transformer, text_encoder, vae,
+                 shift_video=12.0, shift_audio=3.0):
+        from diffusers import MiniMaxH3ModularPipeline
+
+        is_ref = bool(transformer.get("is_ref"))
+        pipe = MiniMaxH3ModularPipeline()
+        sched, asched = _build_schedulers(
+            shift_video=float(shift_video), shift_audio=float(shift_audio))
+        pipe.register_components(
+            text_encoder=text_encoder["model"],
+            vae=vae["video"],
+            audio_vae=vae["audio"],
+            tokenizer=text_encoder["tokenizer"],
+            processor=text_encoder["processor"],
+            scheduler=sched,
+            audio_scheduler=asched,
+            **({"transformer_ref": transformer["model"]} if is_ref
+               else {"transformer": transformer["model"]}),
+        )
+        key = (f"minimax-h3:pipe:{id(transformer['model']):x}|"
+               f"{id(text_encoder['model']):x}|{id(vae['video']):x}|"
+               f"{shift_video}|{shift_audio}")
+        print(f"[minimax-h3] pipe assembled ({'ref2va' if is_ref else 'fl2va'} "
+              f"shift={shift_video}/{shift_audio})", flush=True)
+        # est=0：组件已各自记账
+        return {"model": _register(key, pipe, 0, "MiniMaxH3ModularPipeline")}
+
+    # ==================== 文本编码（独立算子：prompt → COND） ====================
+    # 与 SD 的 sd.clip.encode 对齐：把编码从 gen 里拆出来，供
+    # ①同一 prompt 多次生成复用编码 ②接 cond 类算子 ③投影 TE 走同一条路。
+    # 实现上**复用 diffusers 的 block**（before_encode + text_encoder），
+    # 不自己复刻 token/vision 拼接 —— fl2va 的 `<Picture i>: ` 标签、ref2va
+    # 的 references 归一化都在那里，复刻必然随 diffusers 版本漂移。
+
+    @registry.register(
+        "minimax.h3.encode",
+        inputs={"model": "MODEL", "prompt": "STRING",
+                "image": "IMAGE", "last_image": "IMAGE",
+                "references": "STRING", "height": "INT", "width": "INT",
+                "text_cond_file": "STRING", "num_frames": "INT"},
+        outputs={"cond": "COND", "image": "IMAGE", "last_image": "IMAGE"},
+        description="H3 文本编码（prompt → COND）：按 image/last_image/references "
+                    "自动分派 t2va / fl2va / ref2va 三种呈现方式，输出 "
+                    "prompt_embeds + text_token_tags。image/last_image 原样透传"
+                    "（gen 还要用它们做 latent 编码）——画布上一条线进、两条线出。"
+                    "同一 prompt 多次生成可复用同一 cond，省掉重复编码。"
+                    "开投影 TE 后本算子产出近似条件（不能逐字节验证）")
+    def _op_encode(model, prompt="", image=None, last_image=None,
+                   references="", height=0, width=0, text_cond_file="",
+                   num_frames=0):
+        from diffusers.modular_pipelines import PipelineState
+
+        if text_cond_file:
+            # **Viggle-Animate 冻结文本条件**（2026-11-24）：
+            # fixed_embed_fwd_anyframe.safetensors = 训练时固定 prompt 经
+            # Qwen3-VL 预编码的 362 token。Viggle finetune 全程用它替代
+            # 文本编码器——参考不经 VLM 呈现，只以 VAE latent 行进入
+            # transformer（与 finetune 的训练分布一致；ComfyUI 插件
+            # ViggleTextCondLoader 同款）。给了它就不再跑 before_encode +
+            # text_encoder，TE 完全不参与。
+            from safetensors import safe_open
+            path = text_cond_file
+            if not os.path.isabs(path):
+                path = os.path.join(H3_DIR, path)
+            if not os.path.isfile(path):
+                raise ValueError(
+                    f"minimax.h3.encode: text_cond_file 不存在: {path}")
+            with safe_open(path, framework="pt", device="cpu") as f:
+                embeds = f.get_tensor("prompt_embeds")
+                tags = f.get_tensor("text_token_tags")
+            if embeds is None or tags is None:
+                raise ValueError(
+                    "minimax.h3.encode: text_cond_file 缺 prompt_embeds / "
+                    "text_token_tags 张量")
+            cond = {"kind": "h3", "mode": "ref2va", "frozen": True,
+                    "prompt": prompt or "<viggle frozen text>",
+                    "prompt_embeds": embeds,
+                    "text_token_tags": tags,
+                    "num_text_tokens": int(embeds.shape[-2]),
+                    "height": int(height or 0), "width": int(width or 0)}
+            print(f"[minimax-h3] encode VIGGLE 冻结文本 "
+                  f"tokens={cond['num_text_tokens']}（TE 未参与）", flush=True)
+            return {"cond": cond, "image": image, "last_image": last_image}
+
+        _ensure_exec_device_robust()
+        pipe = model
+        if not prompt:
+            raise ValueError(
+                "minimax.h3.encode: prompt 必填（H3 是强文本引导模型）")
+        refs = _build_references(references) if references else None
+        if refs and (image is not None or last_image is not None):
+            raise ValueError(
+                "minimax.h3.encode: references 与 image/last_image 互斥"
+                "（ref2va 与 fl2va 是两个 checkpoint 分区）")
+        if refs and getattr(pipe, "transformer_ref", None) is None:
+            raise ValueError(
+                "minimax.h3.encode: 当前模型不是 ref2va 装配"
+                "（load 时 transformer 需选 *_ref2va_* 权重）")
+        mode = "ref2va" if refs else (
+            "fl2va" if (image is not None or last_image is not None) else "t2va")
+
+        state = PipelineState()
+        state.set("prompt", prompt)
+        if int(num_frames) > 0:
+            # 视频参考的 ref2va 计划需要生成帧数（17n+5 对齐与参考归一化）
+            state.set("num_frames", int(num_frames))
+        if image is not None:
+            state.set("image", image)
+        if last_image is not None:
+            state.set("last_image", last_image)
+        if refs:
+            state.set("references", refs)
+        if int(height) > 0:
+            state.set("height", int(height))
+        if int(width) > 0:
+            state.set("width", int(width))
+
+        t0 = time.time()
+        blocks = pipe.blocks.sub_blocks
+        for name in ("before_encode", "text_encoder"):
+            blk = blocks[name]
+            _, state = blk(pipe, state)
+        embeds = state.get("prompt_embeds")
+        if embeds is None:
+            raise ValueError("minimax.h3.encode: 编码未产出 prompt_embeds")
+        tags = state.get("text_token_tags")
+        cond = {"kind": "h3", "mode": mode, "prompt": prompt,
+                "prompt_embeds": embeds.detach().to("cpu"),
+                "text_token_tags": (tags.detach().to("cpu")
+                                    if tags is not None else None),
+                "num_text_tokens": int(embeds.shape[-2]),
+                "height": int(height or 0), "width": int(width or 0)}
+        print(f"[minimax-h3] encode {mode} tokens={cond['num_text_tokens']} "
+              f"{time.time()-t0:.1f}s", flush=True)
+        # image/last_image 透传：gen 还要用它们做 keyframe latent 编码
+        return {"cond": cond, "image": image, "last_image": last_image}
+
+
+    @registry.register(
+        "minimax.h3.sample",
+        inputs={"model": "MODEL", "cond": "COND",
+                "image": "IMAGE", "last_image": "IMAGE",
+                "references": "STRING",
+                "inpaint_video": "VIDEO", "inpaint_mask": "VIDEO",
+                "inpaint_soft": "FLOAT", "inpaint_lock": "FLOAT",
+                "inpaint_aug": "FLOAT", "inpaint_native": "INT",
+                "inpaint_init": "FLOAT",
+                "mask_schedule": "STRING",
+                "window_start": "FLOAT", "window_end": "FLOAT",
+                "mask_threshold": "FLOAT", "mask_smooth": "INT",
+                "mask_feather": "INT",
+                "num_frames": "INT", "seed": "INT", "steps": "INT",
+                "height": "INT", "width": "INT",
+                "sampler": "STRING", "eta": "FLOAT",
+                "preview_every": "INT"},
+        outputs={"latent": "LATENT", "seed": "INT"},
+        description="MiniMax-H3 采样（gen 的拆分段）：编码条件 → 去噪循环 → "
+                    "音视频联合 LATENT（不解码）。**cond 必填**（接 "
+                    "h3-text-encode）。输出 latent 接 minimax.h3.decode；"
+                    "复用同一 cond 多次采样时省掉重复编码与重复解码路径。"
+                    "fl2va/t2va/ref2va/inpaint 全部支持（参数与 gen 同口径）。"
+                    "分钟级任务，请经 POST /jobs 异步执行")
+    def _op_sample(model, cond=None, image=None, last_image=None,
+                   num_frames=125,
+                   seed=-1, steps=4, preview_every=0, references="",
+                   height=0, width=0, inpaint_video=None, inpaint_mask=None,
+                   inpaint_soft=1.0, inpaint_lock=0.0, inpaint_aug=0.999,
+                   inpaint_native=0, inpaint_init=1.0,
+                   mask_schedule="linear", window_start=0.0, window_end=1.0,
+                   mask_threshold=0.5, mask_smooth=3, mask_feather=0,
+                   sampler="euler", eta=1.0):
+        pipe = model
+        prompt, restore = _cond_apply(pipe, cond, references, image,
+                                      last_image, height, width,
+                                      op_name="minimax.h3.sample")
+        t0 = time.time()
+        try:
+            out, seed, aligned = _gen_execute(
+                pipe, prompt, image, last_image, num_frames, seed, steps,
+                references, height, width, inpaint_video, inpaint_mask,
+                inpaint_soft, inpaint_lock, inpaint_aug, inpaint_native,
+                inpaint_init, mask_schedule, window_start, window_end,
+                mask_threshold, mask_smooth, mask_feather, sampler, eta,
+                out_keys=["latents", "audio_latents"],
+                op_name="minimax.h3.sample")
+        finally:
+            restore()
+
+        lat = out["latents"].detach().cpu()
+        alat = out["audio_latents"].detach().cpu()
+        job = execution.current()
+        if job is not None:
+            job.set_progress(3, 3)
+        latent_obj = {
+            "kind": "h3_latent",
+            "latents": lat,
+            "audio_latents": alat,
+            "fps": H3_FPS,
+            "seed": seed,
+            "height": int(height or 0),
+            "width": int(width or 0),
+            "num_frames": aligned,
+        }
+        print(f"[minimax-h3] sample done in {time.time()-t0:.1f}s "
+              f"latents={tuple(lat.shape)} audio_latents={tuple(alat.shape)} "
+              f"seed={seed}", flush=True)
+        return {"latent": latent_obj, "seed": seed}
+
+    @registry.register(
+        "minimax.h3.decode",
+        inputs={"model": "MODEL", "latent": "LATENT"},
+        outputs={"video": "VIDEO", "seed": "INT"},
+        description="MiniMax-H3 解码（gen 的拆分段）：音视频联合 LATENT → VIDEO"
+                    "（双 VAE 解码 + ImageNet 反归一化 + 32kHz 立体声，"
+                    "落盘自动 mux 进 mp4）。逐行复刻官方 "
+                    "MiniMaxH3VideoDecodeStep / AudioDecodeStep 的数学口径。"
+                    "model 用于取 vae/audio_vae 组件（pipe 已在模型池常驻，"
+                    "复用不重载）")
+    def _op_decode(model, latent):
+        import torch
+
+        pipe = model
+        if not isinstance(latent, dict) or "latents" not in latent:
+            raise ValueError(
+                "minimax.h3.decode: latent 不是 h3 采样产物"
+                "（须来自 minimax.h3.sample）")
+        device = getattr(pipe, "_execution_device", None)
+        if device is None:
+            device = torch.device(
+                "cuda" if torch.cuda.is_available() else "cpu")
+        t0 = time.time()
+        job = execution.current()
+        if job is not None:
+            job.set_progress(0, 2)
+
+        # 视频解码（= MiniMaxH3VideoDecodeStep 逐行口径）：
+        # 反归一化 → vae.decode → ImageNet 反归一化 → postprocess
+        lat = latent["latents"].to(device)
+        vm = torch.tensor(pipe.vae.config.latents_mean,
+                          device=device).view(1, -1, 1, 1, 1)
+        vs = torch.tensor(pipe.vae.config.latents_std,
+                          device=device).view(1, -1, 1, 1, 1)
+        with torch.no_grad():
+            video = pipe.vae.decode(lat * vs + vm, return_dict=False)[0]
+            pm = torch.tensor(pipe.pixel_mean, device=device).view(1, -1, 1, 1, 1)
+            ps = torch.tensor(pipe.pixel_std, device=device).view(1, -1, 1, 1, 1)
+            video = (video.float() * ps + pm).clamp(0, 1)
+            frames_b = pipe.video_processor.postprocess_video(
+                video, output_type="np")
+            if job is not None:
+                job.set_progress(1, 2)
+            # 音频解码（= MiniMaxH3AudioDecodeStep 逐行口径）：
+            # 反归一化 → audio_vae.decode → (2,1,N) permute
+            alat = latent["audio_latents"].to(device)
+            am = torch.tensor(pipe.audio_vae.config.latents_mean,
+                              device=device).view(1, -1, 1)
+            as_ = torch.tensor(pipe.audio_vae.config.latents_std,
+                               device=device).view(1, -1, 1)
+            audio = pipe.audio_vae.decode(
+                alat * as_ + am, return_dict=False)[0].float().permute(1, 0, 2)
+
+        sr = int(getattr(pipe, "audio_sampling_rate", 32000) or 32000)
+        frames = frames_b[0] if isinstance(frames_b, (list, tuple)) and \
+            frames_b and isinstance(frames_b[0], (list, tuple)) else frames_b
+        if job is not None:
+            job.set_progress(2, 2)
+        video_obj = {"frames": list(frames), "fps": H3_FPS,
+                     "audio": audio, "sample_rate": sr}
+        print(f"[minimax-h3] decode done in {time.time()-t0:.1f}s "
+              f"frames={len(video_obj['frames'])} sr={sr}", flush=True)
+        return {"video": video_obj,
+                "seed": int(latent.get("seed") or -1)}

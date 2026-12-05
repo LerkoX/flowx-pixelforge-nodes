@@ -1,0 +1,23 @@
+const WIDGET_SPEC = {
+  icon: '🎲',
+  title: 'MiniMax H3 采样',
+  fields: [
+    { key: 'service_url', label: '推理服务 service_url', kind: 'text', mono: true, advanced: true },
+    { key: 'model_ref', label: 'MiniMax H3 MODEL 引用 ID（model_ref）', kind: 'text', mono: true },
+    { key: 'cond', label: 'cond（必填，接 h3-text-encode）', kind: 'text', mono: true },
+    { key: 'image', label: '首帧 IMAGE 对象 ID（image，可空）', kind: 'text', mono: true },
+    { key: 'last_image', label: '末帧 IMAGE 对象 ID（last_image，可空）', kind: 'text', mono: true },
+    { key: 'references', label: 'ref2va 参考列表 JSON（与首尾帧互斥）', kind: 'text', mono: true },
+    { key: 'inpaint_video', label: 'inpaint 源视频（可空，inpaint/V2V）', kind: 'text', mono: true },
+    { key: 'inpaint_mask', label: 'inpaint 遮罩视频（可空）', kind: 'text', mono: true },
+    { key: 'num_frames', label: '帧数（125 帧 @24fps ≈ 5.2s）', kind: 'text', default: 125 },
+    { key: 'height', label: '画布高（0=默认 768p，竖屏填 1344）', kind: 'text', default: 0 },
+    { key: 'width', label: '画布宽（0=默认，竖屏填 768）', kind: 'text', default: 0 },
+    { key: 'steps', label: '采样步数（turbo-4step LoRA 填 5 = 4 次评估）', kind: 'slider', min: 2, max: 60, step: 1, default: 5 },
+    { key: 'seed', label: '随机种子（seed）', kind: 'text', default: -1 },
+    { key: 'sampler', label: '采样器（euler / er_sde）', kind: 'select', options: [{ value: 'euler', label: 'euler（确定性，默认）' }, { value: 'er_sde', label: 'er_sde（ancestral 随机搅动）' }], default: 'euler', advanced: true },
+    { key: 'job_timeout', label: 'job_timeout（秒）', kind: 'text', default: 7200, advanced: true },
+    { key: 'service_token', label: 'service_token（可空）', kind: 'text', mono: true, advanced: true },
+  ],
+  note: '编码条件 → 联合 LATENT（不解码）· cond 必填；输出接 minimax-h3-decode',
+}

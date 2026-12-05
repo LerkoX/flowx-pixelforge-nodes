@@ -1,7 +1,7 @@
 {
-  "name": "minimax-h3-gen",
-  "displayName": "MiniMax H3 生成",
-  "description": "MiniMax-H3 联合视频+音频生成（fl2va 首末帧 / t2va 文生）。guidance-distilled：无负提示、无 cfg；24fps 固定，5~15 秒（num_frames 自动对齐 17n+5）；挂 turbo LoRA 时 4 步出片。输出 VIDEO（含 32kHz 立体声音轨，落盘自动 mux 进 mp4）。分钟级任务，走异步 /jobs+轮询。自包含节点：server_op.py 运行时自注册（需服务端 INFERENCE_TOKEN）。",
+  "name": "minimax-h3-sample",
+  "displayName": "MiniMax H3 采样",
+  "description": "MiniMax-H3 采样（gen 的拆分段）：编码条件 → 去噪循环 → 音视频联合 LATENT（不解码）。cond 必填（接 h3-text-encode）；输出 latent 接 minimax-h3-decode。fl2va/t2va/ref2va/inpaint 全支持（参数口径与 gen 一致）。分钟级任务，走异步 /jobs+轮询。自包含节点：server_op.py 运行时自注册（需服务端 INFERENCE_TOKEN）。",
   "version": "1.0.0",
   "author": "flowx-team",
   "tags": [
@@ -52,19 +52,13 @@
     {
       "name": "cond",
       "type": "string",
-      "required": false,
+      "required": true,
       "default": "",
-      "description": "h3-text-encode 的 cond（推荐接线；不接则按 prompt 现场编码）",
+      "description": "h3-text-encode 的 cond（必填接线——编码职责已拆出 gen）",
       "source": {
         "nodeRef": "h3-text-encode",
         "output": "cond"
       }
-    },
-    {
-      "name": "prompt",
-      "type": "string",
-      "description": "提示词（视频内容/运动/声音描述；H3 是强文本引导模型，必填）",
-      "required": true
     },
     {
       "name": "image",
@@ -86,6 +80,13 @@
       "required": false,
       "default": "",
       "description": "单张参考图对象 ID（接 load-image；ref2va 场景）。给了它就不用手写 references JSON——节点自动包成 [{type:image,id:...}]"
+    },
+    {
+      "name": "reference_image_2",
+      "type": "string",
+      "description": "第二张参考图对象 ID（与 reference_image 组成双参考，Picture 1=前者 Picture 2=本图）",
+      "required": false,
+      "default": ""
     },
     {
       "name": "references",
@@ -256,9 +257,9 @@
   ],
   "outputs": [
     {
-      "name": "video",
+      "name": "latent",
       "type": "string",
-      "description": "VIDEO 对象 ID（含音轨 mp4，GET /videos/{id} 下载）"
+      "description": "音视频联合 LATENT 对象 ID（接 minimax-h3-decode 的 latent）"
     },
     {
       "name": "seed",

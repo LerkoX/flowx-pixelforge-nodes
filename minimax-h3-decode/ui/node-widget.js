@@ -4043,34 +4043,16 @@ createNodeWidget.createVideoScrubber = createVideoScrubber
 
 // ---- 节点专属定义（widget-def.js，由 build-widget.py 拼接，请勿直接编辑本文件）----
 const WIDGET_SPEC = {
-  icon: '🎞️',
-  title: 'MiniMax H3 生成',
+  icon: '🧩',
+  title: 'MiniMax H3 解码',
   fields: [
-    { key: 'service_url', label: '推理服务 service_url', kind: 'text', mono: true , advanced: true},
+    { key: 'service_url', label: '推理服务 service_url', kind: 'text', mono: true, advanced: true },
     { key: 'model_ref', label: 'MiniMax H3 MODEL 引用 ID（model_ref）', kind: 'text', mono: true },
-    { key: 'prompt', label: '提示词（画面+运动+声音描述）（prompt）', kind: 'text', mono: true },
-    { key: 'image', label: '首帧 IMAGE 对象 ID（image，可空）', kind: 'text', mono: true },
-    { key: 'last_image', label: '末帧 IMAGE 对象 ID（last_image，可空）', kind: 'text', mono: true },
-    { key: 'references', label: 'ref2va 参考列表 JSON（与首尾帧互斥）', kind: 'text', mono: true },
-    { key: 'num_frames', label: '帧数（117 帧 @24fps ≈ 5 秒）（num_frames）', kind: 'text', default: 117 },
-    { key: 'height', label: '画布高（0=默认 768p，竖屏填 1344）', kind: 'text', default: 0 },
-    { key: 'width', label: '画布宽（0=默认，竖屏填 768）', kind: 'text', default: 0 },
-    { key: 'steps', label: '采样步数（turbo-4step LoRA 填 5 = 4 次评估）', kind: 'slider', min: 2, max: 60, step: 1, default: 5 },
-    { key: 'seed', label: '随机种子（seed）', kind: 'text', default: -1 },
-    { key: 'poll_interval', label: 'poll_interval（秒）', kind: 'text', default: 5 },
-    { key: 'job_timeout', label: 'job_timeout（秒）', kind: 'text', default: 7200 },
-    { key: 'service_token', label: 'service_token（可空）', kind: 'text', mono: true , advanced: true},
-    { key: 'inpaint_aug', label: '条件注入强度（0.999=正确冻结 / -1=旧 sigma 模式）', kind: 'slider', min: -1, max: 1, step: 0.001, default: 0.999, advanced: true },
-    { key: 'inpaint_native', label: '原生 inpaint（治碎裂纹理，替换推荐开）', kind: 'select', options: [{ value: 1, label: '开（时间戳钉住+速度置零）' }, { value: 0, label: '关（旧回拉钩子）' }], default: 0, advanced: true },
-    { key: 'inpaint_init', label: '掩码背景初始化强度（0.85=看得见人形洞）', kind: 'slider', min: 0.5, max: 1, step: 0.05, default: 1.0, advanced: true },
-    { key: 'mask_schedule', label: '保留强度曲线（linear/cosine/window/const）', kind: 'text', default: 'linear', advanced: true },
-    { key: 'window_start', label: 'window 起始进度', kind: 'slider', min: 0, max: 1, step: 0.05, default: 0.0, advanced: true },
-    { key: 'window_end', label: 'window 结束进度（0.7=定型后放松细节）', kind: 'slider', min: 0, max: 1, step: 0.05, default: 1.0, advanced: true },
-    { key: 'mask_threshold', label: 'patch 判定阈值（0.5=多数表决 / 0=任一像素）', kind: 'slider', min: 0, max: 1, step: 0.05, default: 0.5, advanced: true },
-    { key: 'mask_smooth', label: '遮罩时序平滑窗口（3=消闪动 / 1=关）', kind: 'text', default: 3, advanced: true },
-    { key: 'mask_feather', label: '遮罩软边次数（0=硬边 / 1~2=消破碎感）', kind: 'text', default: 0, advanced: true },
+    { key: 'latent', label: 'LATENT 对象 ID（必填，接 h3-sample）', kind: 'text', mono: true },
+    { key: 'job_timeout', label: 'job_timeout（秒）', kind: 'text', default: 1800, advanced: true },
+    { key: 'service_token', label: 'service_token（可空）', kind: 'text', mono: true, advanced: true },
   ],
-  note: 'MiniMax H3 联合视频+音频生成（24fps 固定）',
+  note: '联合 LATENT → VIDEO（双 VAE 解码 + 32kHz 立体声 mux）· model 取 vae/audio_vae 组件',
 }
 
 export default createNodeWidget(WIDGET_SPEC)

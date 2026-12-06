@@ -65,7 +65,7 @@ Comfy-Org 发布时已固定，ComfyUI 原生即此路径）；
 同 seed 逐字节一致验证，只能用 PSNR + 人眼 + 锐度/闪烁对比。
 """
 
-OP_VERSION = "b21403de341b"
+OP_VERSION = "21efe9a7e412"
 OP_FAMILY = "minimax_h3"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -2304,8 +2304,23 @@ def _ensure_guide_patches():
     from diffusers.modular_pipelines.minimax_h3 import before_denoise as _bd
 
     LayoutStep = _bd.MiniMaxH3PrepareLayoutStep
-    orig_build = LayoutStep.build_packed_sequence
-    orig_layout_call = LayoutStep.__call__
+    # ⚠ 真·原实现存根挂在 diffusers 模块命名空间（跨插件文件共享）：
+    # 多版本插件同驻内存时，若各自从类方法捕获 orig，patch 会层层叠加
+    # （旧版 _layout_call 挂进新版 orig 链 → 锚点翻倍/引导行前置两次）。
+    # 共享存根保证重复 patch 只覆盖不叠加。首次安装的进程里存根即真原实现；
+    # 重启后 diffusers 模块全新，存根重建。（exec 2238 复盘实踩）
+    shared = getattr(_bd, "_flowx_guide_orig", None)
+    if shared is None:
+        shared = {
+            "build": LayoutStep.build_packed_sequence,
+            "layout_call": LayoutStep.__call__,
+            "prep_call": _bd.MiniMaxH3PrepareLatentsStep.__call__,
+            "cond_call": _bd.MiniMaxH3PrepareConditionLatentsStep.__call__,
+            "fl2va_call": _bd.MiniMaxH3FL2VAPrepareLatentsStep.__call__,
+        }
+        _bd._flowx_guide_orig = shared
+    orig_build = shared["build"]
+    orig_layout_call = shared["layout_call"]
     _RES = _GUIDE_FRAME_RESCALE
     _FPL = _GUIDE_FRAMES_PER_LATENT
 
@@ -2414,6 +2429,10 @@ def _ensure_guide_patches():
             torch.arange(video_start, sequence_length)])
         audio_indices = torch.arange(cond_a_start, video_start)
         text_indices = torch.arange(num_text_tokens)
+        print(f"[minimax-h3] GUIDE-DIAG layout: seq={sequence_length} "
+              f"text={num_text_tokens} n_cond_v={n_cond_v} "
+              f"n_cond_a={n_cond_a} video_idx={int(video_indices.numel())} "
+              f"audio_idx={int(audio_indices.numel())}", flush=True)
 
         token_tags = torch.empty(sequence_length, dtype=torch.long)
         token_tags[text_indices] = text_token_tags.to(torch.long)
@@ -2432,15 +2451,18 @@ def _ensure_guide_patches():
         bs = self.get_block_state(state)
         anchors = list(getattr(bs, "keyframe_anchors", None) or ())
         anchors += [{"guide": g} for g in guides]
+        # ⚠ 直接属性写入，不能用 set_block_state：它会校验本步声明的
+        # intermediate_outputs（num_latent_frames 等此刻还没算出来）
+        # → "Intermediate output missing"（exec 2238 第二轮实踩）。
+        # BlockState 是普通属性容器，赋值即生效。
         bs.keyframe_anchors = tuple(anchors)
-        self.set_block_state(state, bs)
         return orig_layout_call(self, components, state)
 
     LayoutStep.__call__ = _layout_call
 
     # t2va 链注入点：无 condition_rows 步骤，生成噪声后直接前置引导行
     PrepStep = _bd.MiniMaxH3PrepareLatentsStep
-    orig_prep_call = PrepStep.__call__
+    orig_prep_call = shared["prep_call"]
 
     def _prep_call(self, components, state):
         components, state = orig_prep_call(self, components, state)
@@ -2454,6 +2476,9 @@ def _ensure_guide_patches():
         dev = bs.latents.device
         bs.latents = torch.cat(
             [g["video_rows"].to(dev) for g in guides] + [bs.latents])
+        print(f"[minimax-h3] GUIDE-DIAG prep(t2va): latents="
+              f"{tuple(bs.latents.shape)} ncv={int(bs.num_condition_video_rows)}",
+              flush=True)
         arows = [g["audio_rows"] for g in guides
                  if g.get("audio_rows") is not None]
         if arows:
@@ -2469,7 +2494,7 @@ def _ensure_guide_patches():
     # 官方步骤末尾校验「打包行数 == 布局预留行数」——布局里引导行已计入，
     # 先临时减去让官方校验只看关键帧部分，注入后恢复完整计数。
     CondStep = _bd.MiniMaxH3PrepareConditionLatentsStep
-    orig_cond_call = CondStep.__call__
+    orig_cond_call = shared["cond_call"]
 
     def _cond_call(self, components, state):
         guides = getattr(components, "_h3_guides", None)
@@ -2495,7 +2520,7 @@ def _ensure_guide_patches():
     # fl2va 链注入点②：引导音频行前置于 audio_latents（FL2VA 原步骤只拼
     # 视频侧 condition_rows，音频行不动——在这里补上）
     FLStep = _bd.MiniMaxH3FL2VAPrepareLatentsStep
-    orig_fl_call = FLStep.__call__
+    orig_fl_call = shared["fl2va_call"]
 
     def _fl_call(self, components, state):
         components, state = orig_fl_call(self, components, state)

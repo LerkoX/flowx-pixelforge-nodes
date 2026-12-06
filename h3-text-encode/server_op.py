@@ -65,7 +65,7 @@ Comfy-Org 发布时已固定，ComfyUI 原生即此路径）；
 同 seed 逐字节一致验证，只能用 PSNR + 人眼 + 锐度/闪烁对比。
 """
 
-OP_VERSION = "21efe9a7e412"
+OP_VERSION = "b5cc048d38e2"
 OP_FAMILY = "minimax_h3"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -2451,11 +2451,12 @@ def _ensure_guide_patches():
         bs = self.get_block_state(state)
         anchors = list(getattr(bs, "keyframe_anchors", None) or ())
         anchors += [{"guide": g} for g in guides]
-        # ⚠ 直接属性写入，不能用 set_block_state：它会校验本步声明的
-        # intermediate_outputs（num_latent_frames 等此刻还没算出来）
-        # → "Intermediate output missing"（exec 2238 第二轮实踩）。
-        # BlockState 是普通属性容器，赋值即生效。
-        bs.keyframe_anchors = tuple(anchors)
+        # ⚠ get_block_state 每次新建 BlockState 视图（modular_pipeline.py:585）：
+        # 往视图里写属性会随视图丢弃，orig __call__ 重新 get_block_state 拿不到
+        # → 必须 state.set 持久化（PipelineState.set，exec 2238 第五轮实踩）。
+        # 也不能用 self.set_block_state：它校验本步 intermediate_outputs
+        # （num_latent_frames 等此刻还没算出来）。
+        state.set("keyframe_anchors", tuple(anchors))
         return orig_layout_call(self, components, state)
 
     LayoutStep.__call__ = _layout_call
@@ -2477,7 +2478,8 @@ def _ensure_guide_patches():
         bs.latents = torch.cat(
             [g["video_rows"].to(dev) for g in guides] + [bs.latents])
         print(f"[minimax-h3] GUIDE-DIAG prep(t2va): latents="
-              f"{tuple(bs.latents.shape)} ncv={int(bs.num_condition_video_rows)}",
+              f"{tuple(bs.latents.shape)} ncv="
+              f"{state.get('num_condition_video_rows')}",
               flush=True)
         arows = [g["audio_rows"] for g in guides
                  if g.get("audio_rows") is not None]

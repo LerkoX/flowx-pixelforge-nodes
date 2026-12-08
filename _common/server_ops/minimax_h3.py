@@ -65,7 +65,7 @@ Comfy-Org 发布时已固定，ComfyUI 原生即此路径）；
 同 seed 逐字节一致验证，只能用 PSNR + 人眼 + 锐度/闪烁对比。
 """
 
-OP_VERSION = "b5cc048d38e2"
+OP_VERSION = "0a3edfc98608"
 OP_FAMILY = "minimax_h3"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -962,6 +962,37 @@ def _build_tokenizer_processor():
         os.path.join(H3_CONFIG_DIR, "tokenizer"))
     proc = Qwen3VLProcessor.from_pretrained(
         os.path.join(H3_CONFIG_DIR, "processor"))
+    # **VL 呈现像素预算钳制**（2026-12-07，exec 2237 S04Encode 三连 OOM
+    # 实锤）：官方 processor longest_edge=16M ≈ 不缩放——6 图 + 22 帧视频
+    # 参考原生分辨率进 ViT，序列 ~17k token，TE 前向在 24G 卡爆 22.7G。
+    # 钳到 ~0.4M px/图（~384 token/图）：语义身份不受影响（细粒度外观
+    # 走 VAE latent 行，不经 ViT）。env H3_VL_PIXEL_BUDGET 可调。
+    # 视频参考需额外开 cap_pixels_per_frame（transformers 5.22 默认不
+    # 给视频帧套像素上限，官方警告）——__call__ 在类型槽上，必须补类。
+    try:
+        _budget = int(os.environ.get("H3_VL_PIXEL_BUDGET", "393216"))
+        for _p in (getattr(proc, "image_processor", None),
+                   getattr(proc, "video_processor", None)):
+            if _p is not None and hasattr(_p, "size"):
+                _p.size = {"longest_edge": _budget,
+                           "shortest_edge": min(65536, _budget)}
+        _vp = getattr(proc, "video_processor", None)
+        if _vp is not None:
+            _cls = type(_vp)
+            if not getattr(_cls, "_h3_cap_patched", False):
+                _orig_vp_call = _cls.__call__
+
+                def _capped_vp_call(self, *a, **k):
+                    k.setdefault("cap_pixels_per_frame", True)
+                    return _orig_vp_call(self, *a, **k)
+
+                _cls.__call__ = _capped_vp_call
+                _cls._h3_cap_patched = True
+        print(f"[minimax-h3] VL pixel budget clamp: {_budget} px/img "
+              f"(+ video cap_pixels_per_frame)", flush=True)
+    except Exception as _e:
+        print(f"[minimax-h3] VL pixel budget clamp failed (ignored): {_e}",
+              flush=True)
     return tok, proc
 
 
@@ -1343,6 +1374,246 @@ def _prepare_inpaint(pipe, inpaint_video, inpaint_mask, *,
             "init_strength": float(init_strength)}
 
 
+def _prepare_img2img(pipe, inpaint_video, *, num_frames=0, height=0,
+                     width=0, want_audio=True, seed=42):
+    """源视频 → (画布 packed 源 latent, 源音频 latent, canvas_h, canvas_w)。
+
+    为真 img2img 通路准备「x0」：只做 VAE 编码，不加噪——加噪与 timestep
+    截断在 SetTimesteps 阶段联动完成（那里才知道最终的 t_start）。
+
+    音频：audio_vae posterior.mode()（官方 ref2va 口径，不加噪），归一化后
+    转成 PrepareLatents 期望的 (2, C, n) 形状；长度按目标 num_frames 对齐
+    （pad 复制末帧 / trim），因为序列布局按 num_audio_latents 预留行数。
+    """
+    import numpy as np
+    import torch
+    from diffusers.modular_pipelines.minimax_h3.before_denoise import (
+        patchify_video_latents)
+    from diffusers.modular_pipelines.minimax_h3.modular_pipeline import (
+        align_num_frames, audio_latent_num_frames)
+
+    vdata = inpaint_video
+    audio, sample_rate = None, None
+    if isinstance(vdata, dict) and vdata.get("frames"):
+        frames = list(vdata["frames"])
+        audio = vdata.get("audio")
+        sample_rate = vdata.get("sample_rate")
+    else:
+        path = (vdata or {}).get("path")
+        if not path:
+            raise ValueError("minimax.h3.sample(img2img): inpaint_video 无 frames/path")
+        d = _decode_video_reference(path)
+        frames, audio, sample_rate = d["frames"], d.get("audio"), d.get("sample_rate")
+    if not frames:
+        raise ValueError("minimax.h3.sample(img2img): 源视频无有效帧")
+
+    # 画布：显式 h/w 优先，否则跟随源视频（与 inpaint 同口径）
+    mult = int(getattr(pipe, "canvas_multiple", 32) or 32)
+    if int(height) > 0 and int(width) > 0:
+        canvas_w, canvas_h = int(width), int(height)
+    else:
+        w0, h0 = frames[0].size
+        canvas_w = max(mult, int(round(w0 / mult)) * mult)
+        canvas_h = max(mult, int(round(h0 / mult)) * mult)
+    frames = [_resize_cover(f, canvas_w, canvas_h) for f in frames]
+    want_n = int(num_frames) if int(num_frames) > 0 else len(frames)
+    aligned = align_num_frames(want_n, 17, 5)
+    if len(frames) > aligned:
+        frames = frames[:aligned]
+    while len(frames) < aligned:
+        frames.append(frames[-1])
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    vae = pipe.vae
+    pixels = torch.from_numpy(
+        np.stack([np.asarray(f) for f in frames])
+    ).permute(3, 0, 1, 2).unsqueeze(0).to(device)  # (1,3,T,H,W) uint8
+    pixel_mean = torch.tensor(pipe.pixel_mean, device=device,
+                              dtype=torch.bfloat16).view(1, -1, 1, 1, 1)
+    pixel_std = torch.tensor(pipe.pixel_std, device=device,
+                             dtype=torch.bfloat16).view(1, -1, 1, 1, 1)
+    pixels_f = (pixels.to(torch.bfloat16).div(255.0) - pixel_mean) / pixel_std
+    del pixels
+    with torch.no_grad():
+        posterior = vae.encode(pixels_f, return_dict=False)[0]
+        latent = posterior.sample(generator=torch.Generator().manual_seed(
+            int(getattr(pipe, "keyframe_encode_seed", 42))))
+    del pixels_f, posterior
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    lm = torch.as_tensor(vae.config.latents_mean, dtype=torch.float32,
+                         device="cpu").view(1, -1, 1, 1, 1)
+    ls = torch.as_tensor(vae.config.latents_std, dtype=torch.float32,
+                         device="cpu").view(1, -1, 1, 1, 1)
+    src5d = ((latent.float().cpu() - lm) / ls)  # (1,C,t,h,w) fp32 cpu
+
+    # ── 音轨（可选） ──
+    audio_lat = None
+    if want_audio and audio is not None and getattr(pipe, "audio_vae", None) is not None:
+        avec = pipe.audio_vae
+        wav = audio if torch.is_tensor(audio) else torch.as_tensor(audio)
+        wav = wav.float()
+        if wav.ndim == 1:
+            wav = wav.unsqueeze(0)
+        if wav.shape[0] == 1:
+            wav = wav.repeat(2, 1)
+        elif wav.shape[0] > 2:
+            wav = wav[:2]
+        wav = _resample_linear(wav, int(sample_rate or 32000),
+                               int(getattr(pipe, "audio_sampling_rate", 32000) or 32000))
+        with torch.no_grad():
+            aposterior = avec.encode(wav[:, None].to(device), return_dict=False)[0]
+        # 官方口径：先 transpose(1,2) → (2,T,C)，再按最后一维归一化
+        alat = aposterior.mode().float().cpu().transpose(1, 2)
+        am = torch.as_tensor(avec.config.latents_mean, dtype=torch.float32).view(1, 1, -1)
+        asd = torch.as_tensor(avec.config.latents_std, dtype=torch.float32).view(1, 1, -1)
+        alat = (alat - am) / asd
+        target_n = int(audio_latent_num_frames(
+            aligned, fps=float(getattr(pipe, "fps", 24) or 24)))
+        n = int(alat.shape[1])
+        if n >= target_n:
+            alat = alat[:, :target_n, :]
+        else:  # pad：复制末帧（音轨比目标短时）
+            pad = alat[:, -1:, :].repeat(1, target_n - n, 1)
+            alat = torch.cat([alat, pad], dim=1)
+        # channel-major 行布局（与 PrepareLatents 的 audio_rows 同构：
+        # (2,C,n) → (2*n, C)，前 n 行声道 0、后 n 行声道 1）
+        audio_lat = alat.reshape(-1, alat.shape[-1]).contiguous()
+    elif want_audio:
+        print("[minimax-h3] img2img: 源视频无音轨，音频仍全新生成", flush=True)
+
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    print(f"[minimax-h3] img2img 准备：{len(frames)} 帧 {canvas_w}x{canvas_h} "
+          f"src5d={tuple(src5d.shape)}"
+          f"{' + 音轨 ' + str(tuple(audio_lat.shape)) if audio_lat is not None else ''}",
+          flush=True)
+    return {"src5d": src5d, "audio_latents": audio_lat,
+            "canvas_h": canvas_h, "canvas_w": canvas_w,
+            "patch_size": tuple(getattr(pipe, "patch_size", (1, 2, 2)))}
+
+
+def _install_img2img_truncate(pipe, ctx, keep_ratio, num_steps=5):
+    """patch SetTimestepsStep.__call__：按 keep_ratio 构造 img2img 的
+    sigma schedule，并把生成行/音频行换成 scale_noise(源, t_start, 原噪声)。
+
+    语义：keep_ratio = 保留的源强度。sigma_start = 1 - keep（噪声水平），
+    起点 latent = keep·源 + (1-keep)·噪声（H3 约定 x_t = t·x0 + (1-t)·noise，
+    t = 1-σ）。schedule 从 sigma_start 走指数 shift 降到 0（与官方同族，
+    只是起点提前），评估步数 ≈ 原步数 × keep。
+
+    ⚠ 不能用「截断官方 schedule」实现：shift=12 把 5 步的 timesteps 全压到
+    ≤0.2（首采实证 t_start=0.077 = 92% 噪声 ≈ 重新生成）。必须显式构造。
+
+    ⚠ timesteps / audio_timesteps / row_timestep_plan / latents /
+    audio_latents 都是 PipelineState.values 的中间输出（BlockState
+    AttributeError 教训）。直接改 values。
+
+    返回 restore 函数。
+    """
+    import torch
+    from diffusers.modular_pipelines.minimax_h3.before_denoise import (
+        MiniMaxH3SetTimestepsStep,)
+
+    cls = MiniMaxH3SetTimestepsStep
+    orig = cls.__call__
+    zctx = ctx
+
+    def _inverse_shift(sig, s):
+        # shift(σ_raw) = s·σ_raw/(1+(s-1)·σ_raw) = sig → σ_raw
+        return float(sig) / (float(s) - (float(s) - 1.0) * float(sig))
+
+    def patched(self, components, state):
+        components, state = orig(self, components, state)
+        device = components._execution_device
+        vals = state.values
+        keep = float(zctx.get("keep", keep_ratio))
+        keep = max(0.05, min(0.95, keep))
+        sigma_start = 1.0 - keep
+        _ts0 = vals.get("timesteps")
+        n_orig = 0 if _ts0 is None else len(_ts0)
+        n_eval2 = max(2, min(int(round(max(1, n_orig) * keep)) + 1, 60))
+        sv = float(getattr(components.scheduler, "_shift", 12.0) or 12.0)
+        sa = float(getattr(components.audio_scheduler, "_shift", 3.0) or 3.0)
+        # 视频 schedule：raw linspace(σ_raw, 0, n+1) → shift → 严格递减至 0
+        raw0 = _inverse_shift(sigma_start, sv)
+        raw = torch.linspace(raw0, 0.0, n_eval2 + 1, dtype=torch.float32)
+        sig_v = sv * raw / (1 + (sv - 1) * raw)
+        components.scheduler.set_timesteps(sigmas=sig_v, device=device)
+        # 音频 schedule 同构（shift 不同）
+        raw_a0 = _inverse_shift(sigma_start, sa)
+        raw_a = torch.linspace(raw_a0, 0.0, n_eval2 + 1, dtype=torch.float32)
+        sig_a = sa * raw_a / (1 + (sa - 1) * raw_a)
+        components.audio_scheduler.set_timesteps(sigmas=sig_a, device=device)
+        ts = components.scheduler.timesteps
+        ats = components.audio_scheduler.timesteps
+        vals["timesteps"] = ts
+        vals["audio_timesteps"] = ats
+        vals["row_timestep_plan"] = [
+            tuple(
+                tensor.to(device)
+                for tensor in self.build_row_timesteps(
+                    vals["video_indices"], vals["audio_indices"],
+                    int(vals.get("num_condition_video_rows") or 0),
+                    int(vals.get("num_condition_audio_rows") or 0),
+                    int(vals["text_indices"].numel()),
+                    float(timestep), float(audio_timestep),
+                    max(float(timestep), components.keyframe_noise_aug),
+                    1.0,
+                )
+            )
+            for timestep, audio_timestep in zip(ts, ats)
+        ]
+        t_start = float(1.0 - sigma_start)  # = keep（清洁度）
+        # 生成行替换为「源 + 噪声」起点
+        n_cond = int(vals.get("num_condition_video_rows") or 0)
+        lat = vals["latents"]
+        gen_rows = lat[n_cond:]
+        src_packed = zctx["src_packed"].to(device=gen_rows.device,
+                                          dtype=gen_rows.dtype)
+        if src_packed.shape[0] != gen_rows.shape[0]:
+            raise ValueError(
+                f"img2img: 源 latent 行数 {src_packed.shape[0]} 与生成行 "
+                f"{gen_rows.shape[0]} 不匹配（源视频尺寸/帧数须与生成参数一致）")
+        noise_v = vals.get("_img2img_noise")
+        if noise_v is None:
+            noise_v = torch.randn_like(gen_rows)
+        noised = (t_start * src_packed + (1.0 - t_start) * noise_v)
+        vals["latents"] = torch.cat([lat[:n_cond], noised], dim=0) if n_cond > 0 else noised
+
+        # 音频：源音频加噪到同一 t（保留音效语义）
+        alat = zctx.get("audio_latents")
+        if alat is not None and vals.get("audio_latents") is not None:
+            n_ca = int(vals.get("num_condition_audio_rows") or 0)
+            acur = vals["audio_latents"]
+            gen_a = acur[n_ca:]
+            asrc = alat.to(device=gen_a.device, dtype=gen_a.dtype)
+            if asrc.shape[0] == gen_a.shape[0]:
+                noise_a = vals.get("_img2img_noise_audio")
+                if noise_a is None:
+                    noise_a = torch.randn_like(gen_a)
+                anoised = (t_start * asrc + (1.0 - t_start) * noise_a)
+                vals["audio_latents"] = (torch.cat([acur[:n_ca], anoised], dim=0)
+                                         if n_ca > 0 else anoised)
+                print(f"[minimax-h3] img2img: 音频走同一 t={t_start:.3f} 起点"
+                      "（保留原音效）", flush=True)
+            else:
+                print(f"[minimax-h3] img2img: 音频行数不匹配 "
+                      f"({asrc.shape[0]} vs {gen_a.shape[0]})，音频全新生成",
+                      flush=True)
+
+        zctx["t_start"] = t_start
+        print(f"[minimax-h3] img2img: keep={keep:.2f} σ_start={sigma_start:.3f} "
+              f"t_start={t_start:.3f}，评估 {n_eval2} 次"
+              f"（原 {n_orig} 步 schedule 重建）", flush=True)
+        return components, state
+
+    cls.__call__ = patched
+    return lambda: setattr(cls, "__call__", orig)
+
+
 def _sched_value(ctx, step_i):
     """按 mask_schedule 计算当前步的保留强度（0=不保留/全生成，1=全冻结）。
 
@@ -1708,6 +1979,43 @@ def _resample_linear(wav, sr, target_sr):
     frac = (idx - i0.to(idx.dtype)).to(wav.dtype)
     i1 = (i0 + 1).clamp(max=wav.shape[-1] - 1)
     return torch.lerp(wav[..., i0], wav[..., i1], frac)
+
+
+from contextlib import contextmanager as _contextmanager
+
+
+@_contextmanager
+def _ref_canvas_override(pipe, height, width):
+    """参考画布对齐目标尺寸（Viggle 训练布局；exec 2049~2057 + 2237 实锤）：
+    diffusers 默认把参考图归一到发布画布（短边 2048！）——每图 VAE latent
+    ~29k token，多参考时 denoise 注意力序列翻倍，24G 卡必 OOM。按目标
+    尺寸覆盖三配置，退出恢复。FrozenDict 双存储（dict 项 + 实例属性），
+    两处都必须绕过 frozen 检查直接写。height/width 任一缺失时不动。"""
+    import collections as _cl
+    _th, _tw = int(height or 0), int(width or 0)
+    if not (_th and _tw):
+        yield
+        return
+    _se = min(_th, _tw)
+    _keys = (("canvas_short_edge", _se),
+             ("canvas_max_pixels", _th * _tw),
+             ("reference_image_short_edge", _se))
+    _backup = {}
+    for _k, _v in _keys:
+        try:
+            _backup[_k] = pipe.config.get(_k)
+        except Exception:
+            _backup[_k] = getattr(pipe.config, _k, None)
+        _cl.OrderedDict.__setitem__(pipe.config, _k, _v)
+        object.__setattr__(pipe.config, _k, _v)
+    try:
+        yield
+    finally:
+        for _k, _v in _backup.items():
+            if _v is None:
+                continue
+            _cl.OrderedDict.__setitem__(pipe.config, _k, _v)
+            object.__setattr__(pipe.config, _k, _v)
 
 
 def _prepare_guides(pipe, guide_video, guide_frame_idx, num_frames,
@@ -2349,7 +2657,8 @@ def register(registry):
                      inpaint_init, mask_schedule, window_start, window_end,
                      mask_threshold, mask_smooth, mask_feather,
                      sampler, eta, out_keys, op_name="minimax.h3.gen",
-                     guide_video=None, guide_frame_idx=0):
+                     guide_video=None, guide_frame_idx=0,
+                     inpaint_mode="mix", img2img_audio=1):
         """采样公共体（gen/sample 共享）：ref 校验 → inpaint 准备 → 帧数对齐
         → pipe 执行（er_sde / inpaint hook）→ 返回 (out, seed, aligned)。"""
         import random
@@ -2378,7 +2687,8 @@ def register(registry):
         # 按全白处理，配合 inpaint_soft + mask_schedule=const 控制重绘
         # 强度——无裁切/贴回接缝，治 FaceFix 裁片方案的边界闪动。
         inpaint_ctx = None
-        if inpaint_video is not None:
+        _img2img_mode = str(inpaint_mode or "mix").lower() == "img2img"
+        if inpaint_video is not None and not _img2img_mode:
             # **mmgp 默认设备污染（2026-11-21 三连崩根因实锤）**：
             # Kontext 的 mmgp profile 结束时 torch.set_default_device(
             # 'cuda')（offload.py:3920，故意保留）→ 进程内后续所有
@@ -2424,6 +2734,34 @@ def register(registry):
                 window_end=window_end, mask_threshold=mask_threshold,
                 mask_smooth=mask_smooth, mask_feather=mask_feather,
                 native=inpaint_native, init_strength=inpaint_init)
+
+        # ── 真 img2img（V2V 重采样正解，2026-12-08）──
+        # 旧 V2V 走 inpaint hook「每步掺源」= 分布外输入 → 结构崩塌。
+        # img2img 改为：起点 latent = scale_noise(src, t_start, noise)，
+        # schedule 截断到 t>=t_start，全程自由去噪（不挂 hook）。
+        img2img_ctx = None
+        if _img2img_mode and inpaint_video is not None:
+            if inpaint_mask is not None:
+                raise ValueError(
+                    f"{op_name}: inpaint_mode=img2img 不接受 inpaint_mask"
+                    "（img2img 是全帧重采样；局部编辑请用 inpaint_mode=mix）")
+            torch.set_default_device("cpu")
+            img2img_ctx = _prepare_img2img(
+                pipe, inpaint_video, num_frames=num_frames,
+                height=height, width=width,
+                want_audio=bool(int(img2img_audio)))
+            # 画布未显式给定时跟随源视频（否则官方默认画布与源尺寸不符，
+            # 行数校验会直接报错）
+            if int(height) <= 0 and int(width) <= 0:
+                height = img2img_ctx["canvas_h"]
+                width = img2img_ctx["canvas_w"]
+            from diffusers.modular_pipelines.minimax_h3.before_denoise import (
+                patchify_video_latents as _patchify_v)
+            _dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            img2img_ctx["src_packed"] = _patchify_v(
+                img2img_ctx["src5d"].to(_dev), img2img_ctx["patch_size"])
+            if _dev.type == "cuda":
+                torch.cuda.empty_cache()
 
         seed = seed if seed >= 0 else random.randint(0, 2**32 - 1)
         gen = torch.Generator(device="cpu").manual_seed(seed)
@@ -2500,7 +2838,14 @@ def register(registry):
             print(f"[minimax-h3] sampler=er_sde eta={float(eta):g}（视频路，"
                   f"音频保持确定性）", flush=True)
         try:
-            if inpaint_ctx is not None:
+            if img2img_ctx is not None:
+                _restore_ts = _install_img2img_truncate(
+                    pipe, img2img_ctx, float(inpaint_soft), num_steps=int(steps))
+                try:
+                    out = pipe(output=out_keys, **kwargs)
+                finally:
+                    _restore_ts()
+            elif inpaint_ctx is not None:
                 hook = _InpaintHook(inpaint_ctx).install()
                 try:
                     out = pipe(output=out_keys, **kwargs)
@@ -2827,9 +3172,63 @@ def register(registry):
 
         t0 = time.time()
         blocks = pipe.blocks.sub_blocks
-        for name in ("before_encode", "text_encoder"):
-            blk = blocks[name]
-            _, state = blk(pipe, state)
+        # **bf16 参考编码补丁（2026-12-07，主 ref2va 路径同款修复）**：
+        # before_encode 里的参考 VAE 编码走官方 encode_vae_condition
+        # （强制 fp32，单参考峰值 ~13G）——2 参考勉强活、7 参考（视频+
+        # 6 图）在 24G 卡必 OOM（exec 2237 S04Encode 三连实锤）。Viggle
+        # 分支（见 _op_sample frozen 段）同款修复：bf16 + no_grad +
+        # 步外 empty_cache；官方收尾本就 round fp16，数值口径不变。
+        from diffusers.modular_pipelines.minimax_h3 import (
+            encoders as _h3_enc_mod)
+        _orig_evc = _h3_enc_mod.encode_vae_condition
+
+        def _evc_bf16(vae, pixels, pixel_mean, pixel_std,
+                      encode_seed=42):
+            latents_mean = torch.tensor(
+                vae.config.latents_mean).view(1, -1, 1, 1, 1)
+            latents_std = torch.tensor(
+                vae.config.latents_std).view(1, -1, 1, 1, 1)
+            pixel_mean = torch.tensor(
+                pixel_mean, device=pixels.device).view(1, -1, 1, 1, 1)
+            pixel_std = torch.tensor(
+                pixel_std, device=pixels.device).view(1, -1, 1, 1, 1)
+            pixels = ((pixels.to(torch.bfloat16).div(255.0)
+                       - pixel_mean.to(torch.bfloat16))
+                      / pixel_std.to(torch.bfloat16))
+            with torch.no_grad():
+                posterior = vae.encode(pixels, return_dict=False)[0]
+                latents = posterior.sample(
+                    generator=torch.Generator().manual_seed(encode_seed))
+            latents = latents.to(torch.float16).float().cpu()
+            return (latents - latents_mean) / latents_std
+
+        from diffusers.modular_pipelines.minimax_h3.encoders import (
+            MiniMaxH3Ref2VAReferenceEncoderStep)
+        _orig_refenc_call = MiniMaxH3Ref2VAReferenceEncoderStep.__call__
+
+        def _refenc_call_cached(self, components, state):
+            torch.cuda.empty_cache()
+            try:
+                return _orig_refenc_call(self, components, state)
+            finally:
+                torch.cuda.empty_cache()
+
+        if refs:
+            _h3_enc_mod.encode_vae_condition = _evc_bf16
+            MiniMaxH3Ref2VAReferenceEncoderStep.__call__ = (
+                _refenc_call_cached)
+        try:
+            # 参考画布对齐目标（默认 2048 短边 → 多参考显存炸弹，
+            # 见 _ref_canvas_override docstring）
+            with _ref_canvas_override(pipe, height, width):
+                for name in ("before_encode", "text_encoder"):
+                    blk = blocks[name]
+                    _, state = blk(pipe, state)
+        finally:
+            if refs:
+                _h3_enc_mod.encode_vae_condition = _orig_evc
+                MiniMaxH3Ref2VAReferenceEncoderStep.__call__ = (
+                    _orig_refenc_call)
         embeds = state.get("prompt_embeds")
         if embeds is None:
             raise ValueError("minimax.h3.encode: 编码未产出 prompt_embeds")
@@ -2860,6 +3259,7 @@ def register(registry):
                 "window_start": "FLOAT", "window_end": "FLOAT",
                 "mask_threshold": "FLOAT", "mask_smooth": "INT",
                 "mask_feather": "INT",
+                "inpaint_mode": "STRING", "img2img_audio": "INT",
                 "num_frames": "INT", "seed": "INT", "steps": "INT",
                 "height": "INT", "width": "INT",
                 "sampler": "STRING", "eta": "FLOAT",
@@ -2874,7 +3274,12 @@ def register(registry):
                     "guide_video（Add Guide，长视频续写）：把上一段尾 22 帧画面"
                     "+0.917s 音轨锚定到本段 frame_idx（默认 0=开头），运动惯性"
                     "与音轨语义连续，拼接时裁掉本段前 22 帧即可（ComfyUI "
-                    "MiniMaxH3AddGuide 移植；与 references/inpaint 互斥）")
+                    "MiniMaxH3AddGuide 移植；与 references/inpaint 互斥）"
+                    "inpaint_mode=img2img：真 img2img 重采样（V2V 正解）——"
+                    "起点 latent=scale_noise(源, t_start, 噪声) + schedule 截断，"
+                    "全程自由去噪不掺源（旧 mix 每步掺源会导致结构崩塌）。"
+                    "此时 inpaint_soft = 保留强度（0=全新生成 / 1=不重绘）；"
+                    "img2img_audio=1 让音频走同一 t 起点（保留原音效）。")
     def _op_sample(model, cond=None, image=None, last_image=None,
                    num_frames=125,
                    seed=-1, steps=4, preview_every=0, references="",
@@ -2884,22 +3289,29 @@ def register(registry):
                    inpaint_native=0, inpaint_init=1.0,
                    mask_schedule="linear", window_start=0.0, window_end=1.0,
                    mask_threshold=0.5, mask_smooth=3, mask_feather=0,
+                   inpaint_mode="mix", img2img_audio=1,
                    sampler="euler", eta=1.0):
         pipe = model
         prompt, restore = _cond_apply(pipe, cond, references, image,
                                       last_image, height, width,
                                       op_name="minimax.h3.sample")
         t0 = time.time()
+        # 编码期残留的 reserved 池先清掉（exec 2237 S04Sample OOM：编码后
+        # 22G allocated，denoise 起步即爆——inpaint 入口同款防线）
+        torch.cuda.empty_cache()
         try:
-            out, seed, aligned = _gen_execute(
-                pipe, prompt, image, last_image, num_frames, seed, steps,
-                references, height, width, inpaint_video, inpaint_mask,
-                inpaint_soft, inpaint_lock, inpaint_aug, inpaint_native,
-                inpaint_init, mask_schedule, window_start, window_end,
-                mask_threshold, mask_smooth, mask_feather, sampler, eta,
-                out_keys=["latents", "audio_latents"],
-                op_name="minimax.h3.sample",
-                guide_video=guide_video, guide_frame_idx=guide_frame_idx)
+            # 参考画布对齐目标（多参考时默认 2048 短边是显存炸弹）
+            with _ref_canvas_override(pipe, height, width):
+                out, seed, aligned = _gen_execute(
+                    pipe, prompt, image, last_image, num_frames, seed, steps,
+                    references, height, width, inpaint_video, inpaint_mask,
+                    inpaint_soft, inpaint_lock, inpaint_aug, inpaint_native,
+                    inpaint_init, mask_schedule, window_start, window_end,
+                    mask_threshold, mask_smooth, mask_feather, sampler, eta,
+                    out_keys=["latents", "audio_latents"],
+                    op_name="minimax.h3.sample",
+                    guide_video=guide_video, guide_frame_idx=guide_frame_idx,
+                    inpaint_mode=inpaint_mode, img2img_audio=img2img_audio)
         finally:
             restore()
 

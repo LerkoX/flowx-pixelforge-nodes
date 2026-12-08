@@ -48,6 +48,10 @@ def build(scene, shot, subject, action, environment, style, sound,
                 parts.append(seg)
     elif scene == "ref2va":
         # 极简 + 身份锚：参考图质量 >> prompt，过度描述反而稀释信号
+        # 但镜头语言必须保留——参考图只定身份/场景，构图靠 shot 句
+        sh = _clean(shot)
+        if sh:
+            parts.append(sh)
         subj = _clean(subject)
         anchor = _clean(identity_anchor)
         if anchor and subj:
@@ -59,6 +63,9 @@ def build(scene, shot, subject, action, environment, style, sound,
         act = _clean(action)
         if act:
             parts.append(act)
+        env = _clean(environment)
+        if env:
+            parts.append(env)
         st = _clean(style)
         if st:
             parts.append(st)

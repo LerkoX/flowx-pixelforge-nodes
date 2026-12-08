@@ -2,7 +2,7 @@
   "name": "minimax-h3-sample",
   "displayName": "MiniMax H3 采样",
   "description": "MiniMax-H3 采样（gen 的拆分段）：编码条件 → 去噪循环 → 音视频联合 LATENT（不解码）。cond 必填（接 h3-text-encode）；输出 latent 接 minimax-h3-decode。fl2va/t2va/ref2va/inpaint 全支持（参数口径与 gen 一致）。分钟级任务，走异步 /jobs+轮询。自包含节点：server_op.py 运行时自注册（需服务端 INFERENCE_TOKEN）。",
-  "version": "1.0.0",
+  "version": "1.2.1",
   "author": "flowx-team",
   "tags": [
     "minimax",
@@ -201,6 +201,24 @@
       "required": false,
       "default": 0,
       "description": "遮罩软边次数（仅 inpaint）：0=硬边；1~2=对 latent 遮罩做 3×3 均值模糊再阈值化，产生过渡带，消除硬切产生的破碎灰块（会轻微扩大编辑区）"
+    },
+    {
+      "name": "inpaint_mode",
+      "type": "string",
+      "description": "二次采样语义：mix=旧逐行混合（每步掺源，会崩塌，仅兼容）/ img2img=真重采样（推荐）——起点 latent 按 scale_noise(源, t_start, 噪声) 生成 + schedule 截断到 t>=t_start，全程自由去噪不掺源",
+      "default": "mix",
+      "required": false,
+      "enum": [
+        "mix",
+        "img2img"
+      ]
+    },
+    {
+      "name": "img2img_audio",
+      "type": "integer",
+      "description": "img2img 模式下音频是否走同一 t 起点（1=保留原音效，0=按 prompt 全新生成）",
+      "default": 1,
+      "required": false
     },
     {
       "name": "sampler",

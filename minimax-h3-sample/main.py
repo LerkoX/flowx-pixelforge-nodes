@@ -78,9 +78,14 @@ def main():
         inputs["mask_threshold"] = float(param("mask_threshold", "0.5") or "0.5")
         inputs["mask_smooth"] = int(param("mask_smooth", "3") or "3")
         inputs["mask_feather"] = int(param("mask_feather", "0") or "0")
+        # 二次采样语义：mix=旧逐行混合（每步掺源，会崩塌）/ img2img=真重采样
+        inputs["inpaint_mode"] = (param("inpaint_mode", "mix") or "mix").strip()
+        inputs["img2img_audio"] = param("img2img_audio", 1, int)
     inputs["sampler"] = param("sampler", "euler")
     inputs["eta"] = float(param("eta", "1.0") or "1.0")
     mode = ("inpaint" if (ipv and ipm)
+            else "img2img" if (ipv and inputs.get("inpaint_mode") == "img2img")
+            else "v2v(mix)" if ipv
             else "ref2va" if refs.strip()
             else "guide" if guide_id
             else ("fl2va" if (image_id or last_id) else "t2va"))

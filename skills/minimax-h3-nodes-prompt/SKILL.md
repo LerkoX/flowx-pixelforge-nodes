@@ -238,3 +238,37 @@ ffmpeg -i in.mp4 -vf "crop=iw*0.76:ih:0:0,scale=1344:768:flags=lanczos" \
 | Viggle | viggle pruned + DMD r64 | 一句话极简 | steps=4 |
 | 首尾帧 | fl2va | 过渡过程 | image + last_image |
 | 多轮接力 | ref2va / fl2va | §2.7 显式续接句式 + 只写接下来的动作 | video-trim(tail+sharp+color_ref) → gen.image / references |
+
+### 2.9 Latent 神经放大二采（实验性，2026-12-09 未通过）
+
+社区 H3 二采标准流程（一采低分辨率 → **Latent 空间放大** → 低噪二采）的放大环节，
+我们收编了 LBH-123-AI 的 `Minimax_h3_latent_Upscaler` 2D v1（182M 参数），
+接入 `minimax-h3-sample` 的 `img2img_upscale` 参数（job 内放大，零对象传递）。
+
+**⚠ 实测不通过**：输出视频全粉红噪声。离线诊断：
+```
+输入 N(0,1) 归一化 latent → upscaler 输出 mean=-1.76 / std=7.64 / min=-122
+日志：「上采样路径: 回退插值：该权重不含学习型支路」
+```
+推断该权重训练的 latent 域（ComfyUI RAW latent + 其自有归一化口径）与我们
+H3 VAE `latents_mean/std` 归一化域不一致。**不要用于生产**（`img2img_upscale=0`）。
+
+**可用的二采链路（定版）**：
+```
+一采 480×832 → img2img 同分辨率二采（inpaint_latent 直连 + keep=0.85
++ img2img_audio=1 + ref_short_edge=768）→ GFPGAN → FlashVSR ×2
+```
+- `inpaint_latent` 直连（一采 Sample.latent → 二采），免 VAE decode/encode 往返
+- `ref_short_edge=768`：参考图短边不被压到画布尺寸（否则脸部参考缩水 → 脸崩）
+- 蹦脸兜底走 GFPGAN（face_weight 0.35）——H3 裁片重绘与二采 pipe 常驻显存冲突
+  （LRU 淘汰组件 → object not found）
+- FlashVSR 会丢音轨，终稿用二采音轨 `-c:v copy -c:a aac` mux 回来
+
+**调试坑记录**（同类工作流可复用）：
+| 现象 | 根因 |
+|---|---|
+| 独立 Upscale 节点输出对象在下游 404 | 该对象 id 未落到同一 store 作用域（未定位，改用 job 内放大绕开） |
+| `img2img_upscale` 参数不生效 | main.py 里读取写在 `if ipv or ipm:` 块内，latent 直连分支不经过 |
+| 收编源码逐个 `name 'X' is not defined` | 手工抽取区块漏掉辅助函数；应**整段内联**（LATENTS_MEAN 到 load_model 结尾） |
+| 服务端插件上传 400 `_os is not defined` | 收编代码用到的别名/常量必须在顶层 import |
+| 磁盘 100% → ffmpeg 静默 Broken pipe | 先 `df -h`；`input/videos` 等目录被清理后要重建 |

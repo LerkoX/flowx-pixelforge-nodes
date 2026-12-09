@@ -66,6 +66,11 @@ def main():
         # LATENT 直连二采（社区实践）：一采 latent 直接进 img2img 通路
         inputs["inpaint_latent"] = ref(ilv)
         inputs["inpaint_mode"] = "img2img"
+        # latent 直连分支也走 img2img 全套参数（放大/音频/soft 等）
+        inputs["inpaint_soft"] = float(param("inpaint_soft", "1") or "1")
+        inputs["img2img_audio"] = param("img2img_audio", 1, int)
+        inputs["img2img_upscale"] = float(param("img2img_upscale", "0") or "0")
+        inputs["img2img_upscale_tier"] = param("img2img_upscale_tier", 2, int)
     if ipv or ipm:
         if ipm and not ipv:
             raise RuntimeError("inpaint_mask 必须配合 inpaint_video 接线")
@@ -86,6 +91,9 @@ def main():
         # 二次采样语义：mix=旧逐行混合（每步掺源，会崩塌）/ img2img=真重采样
         inputs["inpaint_mode"] = (param("inpaint_mode", "mix") or "mix").strip()
         inputs["img2img_audio"] = param("img2img_audio", 1, int)
+        # latent 直连内的神经放大（0=关；>1 时画布须显式给大图尺寸）
+        inputs["img2img_upscale"] = float(param("img2img_upscale", "0") or "0")
+        inputs["img2img_upscale_tier"] = param("img2img_upscale_tier", 2, int)
     inputs["ref_short_edge"] = param("ref_short_edge", 0, int)
     inputs["sampler"] = param("sampler", "euler")
     inputs["eta"] = float(param("eta", "1.0") or "1.0")

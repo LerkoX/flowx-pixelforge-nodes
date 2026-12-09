@@ -1,0 +1,130 @@
+{
+  "name": "h3-latent-upscale",
+  "version": "1.0.0",
+  "displayName": "H3 Latent 放大（LBH-123 2D）",
+  "description": "Minimax H3 latent 神经放大（LBH-123-AI 2D v1 收编）：一采 Sample.latent → 空间放大（时间维度不变）→ 二采 inpaint_latent。社区 H3 二采实践的 Latent Upscale 环节，免 VAE decode/encode 往返。tier 1~6 锐度（2D 权重专用）；输出像素 ≤768×1344（H3 画布上限）。audio_latents 原样透传。",
+  "category": "video",
+  "language": "python",
+  "inputs": [],
+  "outputs": [
+    {
+      "name": "latent",
+      "type": "string",
+      "description": "放大后的 h3_latent 对象 ID（接 minimax-h3-sample 的 inpaint_latent 做 latent 直连二采）"
+    },
+    {
+      "name": "width",
+      "type": "integer",
+      "description": "输出像素宽"
+    },
+    {
+      "name": "height",
+      "type": "integer",
+      "description": "输出像素高"
+    }
+  ],
+  "parameters": [
+    {
+      "name": "latent",
+      "type": "string",
+      "description": "一采 minimax-h3-sample 的 latent 输出对象（h3_latent）",
+      "required": true
+    },
+    {
+      "name": "scale",
+      "type": "float",
+      "description": "放大倍率（target_width/height 为 0 时生效；1.0~4.0，0.1 步进）",
+      "default": 1.6,
+      "required": false
+    },
+    {
+      "name": "target_width",
+      "type": "integer",
+      "description": "目标像素宽（>0 时覆盖 scale；须 ≤768 且 16 倍数）",
+      "default": 0,
+      "required": false
+    },
+    {
+      "name": "target_height",
+      "type": "integer",
+      "description": "目标像素高（>0 时覆盖 scale；须 ≤1344 且 16 倍数）",
+      "default": 0,
+      "required": false
+    },
+    {
+      "name": "tier",
+      "type": "integer",
+      "description": "锐度档位 1~6（1 最忠实，6 最锐；2D 权重专用）",
+      "default": 2,
+      "required": false
+    },
+    {
+      "name": "precision",
+      "type": "string",
+      "description": "计算精度 fp16/bf16/fp32",
+      "default": "fp16",
+      "required": false
+    },
+    {
+      "name": "chunk_frames",
+      "type": "integer",
+      "description": "时间分块每块帧数（越小越省显存；单块实际前向 = 该值+48 上下文）",
+      "default": 64,
+      "required": false
+    },
+    {
+      "name": "force_unload",
+      "type": "integer",
+      "description": "推理后卸载模型到 CPU 释放显存（1=开）",
+      "default": 1,
+      "required": false
+    },
+    {
+      "name": "model_name",
+      "type": "string",
+      "description": "权重文件名（models/h3-upscaler/ 下；空=2d_conv_v1_fp16）",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "service_url",
+      "type": "string",
+      "description": "推理服务地址",
+      "required": true
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "description": "推理服务令牌（可空）",
+      "required": true
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "description": "job 超时秒数",
+      "default": 3600,
+      "required": false
+    }
+  ],
+  "config": {
+    "nodeRef": "h3-latent-upscale@1.0.0",
+    "executor": {
+      "supportedTypes": [
+        "local",
+        "docker"
+      ],
+      "preferredType": "local",
+      "bundled": true
+    }
+  },
+  "entry": "main.py",
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 280,
+    "height": 120
+  },
+  "files": [
+    "flowx_client.py",
+    "server_op.py"
+  ]
+}

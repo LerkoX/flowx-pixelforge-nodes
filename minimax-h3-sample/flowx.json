@@ -2,7 +2,7 @@
   "name": "minimax-h3-sample",
   "displayName": "MiniMax H3 采样",
   "description": "MiniMax-H3 采样（gen 的拆分段）：编码条件 → 去噪循环 → 音视频联合 LATENT（不解码）。cond 必填（接 h3-text-encode）；输出 latent 接 minimax-h3-decode。fl2va/t2va/ref2va/inpaint 全支持（参数口径与 gen 一致）。分钟级任务，走异步 /jobs+轮询。自包含节点：server_op.py 运行时自注册（需服务端 INFERENCE_TOKEN）。",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "author": "flowx-team",
   "tags": [
     "minimax",
@@ -232,6 +232,20 @@
       "type": "integer",
       "description": "img2img 模式下音频是否走同一 t 起点（1=保留原音效，0=按 prompt 全新生成）",
       "default": 1,
+      "required": false
+    },
+    {
+      "name": "img2img_upscale",
+      "type": "float",
+      "description": "latent 直连二采的空间放大倍率（0=不放大；>1 时 src5d 先神经放大到与画布匹配。画布须显式给大图尺寸）",
+      "default": 0.0,
+      "required": false
+    },
+    {
+      "name": "img2img_upscale_tier",
+      "type": "integer",
+      "description": "放大锐度档位 1~6（1 最忠实）",
+      "default": 2,
       "required": false
     },
     {

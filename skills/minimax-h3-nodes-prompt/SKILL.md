@@ -239,19 +239,44 @@ ffmpeg -i in.mp4 -vf "crop=iw*0.76:ih:0:0,scale=1344:768:flags=lanczos" \
 | 首尾帧 | fl2va | 过渡过程 | image + last_image |
 | 多轮接力 | ref2va / fl2va | §2.7 显式续接句式 + 只写接下来的动作 | video-trim(tail+sharp+color_ref) → gen.image / references |
 
-### 2.9 Latent 神经放大二采（实验性，2026-12-09 未通过）
+### 2.9 Latent 神经放大二采（2026-12-09 打通）
 
-社区 H3 二采标准流程（一采低分辨率 → **Latent 空间放大** → 低噪二采）的放大环节，
-我们收编了 LBH-123-AI 的 `Minimax_h3_latent_Upscaler` 2D v1（182M 参数），
-接入 `minimax-h3-sample` 的 `img2img_upscale` 参数（job 内放大，零对象传递）。
+社区 H3 二采标准流程的放大环节：一采低分辨率 → **Latent 空间神经放大** → 低噪二采。
+我们收编了 LBH-123-AI 的 `Minimax_h3_latent_Upscaler` 2D v1（182M 参数，262 keys），
+接入 `minimax-h3-sample` 的 `img2img_upscale` / `img2img_upscale_tier` 参数
+（job 内放大，零对象传递）。
 
-**⚠ 实测不通过**：输出视频全粉红噪声。离线诊断：
+#### ⭐ 关键：**二次归一化**（踩了 6 轮才找到）
+
 ```
-输入 N(0,1) 归一化 latent → upscaler 输出 mean=-1.76 / std=7.64 / min=-122
-日志：「上采样路径: 回退插值：该权重不含学习型支路」
+ComfyUI vae.encode() 末尾就做 (mean - latents_mean)/latents_std
+   ↳ latent_format.scale_factor = 1.0（恒等）→ ComfyUI LATENT 就是「归一化域」
+社区节点又做一次 (s - mean)/std  →  模型训练时吃的是**二次归一化**输入
 ```
-推断该权重训练的 latent 域（ComfyUI RAW latent + 其自有归一化口径）与我们
-H3 VAE `latents_mean/std` 归一化域不一致。**不要用于生产**（`img2img_upscale=0`）。
+我们的 `src5d` 与 ComfyUI LATENT 同为归一化域，所以正确变换是：
+```python
+x2  = (src5d - mean) / std     # 二次归一化（喂模型）
+out = model(x2) * std + mean   # 回到 src5d 域
+```
+**直接喂 src5d（少一次）会输出爆炸**：std 7.7 / min -60 → 解码即粉红噪声。
+
+#### 排查记录（同类移植可复用）
+| 假设 | 结论 |
+|---|---|
+| 归一化常数不同 | ❌ 逐位一致（H3 config == LBH 硬编码） |
+| 形状/scale 算错 | ❌ 24×42→48×84 scale=2.0 正确 |
+| 权重加载不全 | ❌ 262 keys 全匹配 |
+| fp16 数值问题 | ❌ fp16/bf16/fp32 输出完全一致 |
+| CoordConv 坐标范围 | ❌ 固定 linspace(-1,1)，与分辨率无关 |
+| **输入域少归一化一次** | ✅ **根因** |
+
+#### 实测对比（同 seed 同 prompt，exec 2290）
+| 路线 | 分辨率 | 锐度均值 | 耗时 |
+|---|---|---|---|
+| **B：384×672 一采 → latent×2 → 768×1344 二采** | 768×1344（1.03MP，H3 顶格） | **342.4** | ~10 min |
+| A：480×832 一采 → 同分辨率二采 → FlashVSR×2 | 896×1664（1.49MP，超分） | 310.2 | ~12 min |
+
+B 更快、更锐（+10%）、画面在 H3 原生画布内；A 分辨率更高但属超分放大。
 
 **可用的二采链路（定版）**：
 ```

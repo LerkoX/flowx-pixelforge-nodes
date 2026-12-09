@@ -65,7 +65,7 @@ Comfy-Org 发布时已固定，ComfyUI 原生即此路径）；
 同 seed 逐字节一致验证，只能用 PSNR + 人眼 + 锐度/闪烁对比。
 """
 
-OP_VERSION = "48c2c01b16a8"
+OP_VERSION = "b614513f9a75"
 OP_FAMILY = "minimax_h3"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -2674,14 +2674,24 @@ def _h3_upscaler_apply_norm(src5d, scale_h, scale_w, tier=2, precision="fp16"):
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     dt = torch.float16 if precision == "fp16" else (
         torch.bfloat16 if precision == "bf16" else torch.float32)
+    mean, std = _make_norm_tensors(dev, dt)
     x = src5d.to(device=dev, dtype=dt, copy=True)
     resizer = _h3_upscaler_load(dev, precision)
     try:
         with torch.inference_mode():
+            # **二次归一化**（exec 2289 粉红噪声根因，2026-12-09 实测定论）：
+            # ComfyUI 的 H3 VAE encode 已输出归一化 latent（vae.py encode 末尾
+            # (mean-latents_mean)/latents_std，且 latent_format scale_factor=1.0
+            # 恒等）→ ComfyUI LATENT 就是归一化域。社区节点对它再做一次
+            # (s-mean)/std，即模型训练时吃的是**二次归一化**输入。
+            # 我们直接喂 src5d 等于少做这一次 → 输出爆炸（std 7.7 / min -60）。
+            # 实测：喂二次归一化后输出 std 1.28，与输入同域，正常。
+            x2 = (x - mean) / std
             _h = int(round(x.shape[3] * float(scale_h)))
             _w = int(round(x.shape[4] * float(scale_w)))
-            out = resizer(x, target_hw=(_h, _w), tier=tier,
-                          enable_chunking=True, chunk_frames=64)
+            out2 = resizer(x2, target_hw=(_h, _w), tier=tier,
+                           enable_chunking=True, chunk_frames=64)
+            out = out2 * std + mean   # 回到 src5d（归一化域）
     finally:
         torch.cuda.empty_cache()
     return out.float().cpu()

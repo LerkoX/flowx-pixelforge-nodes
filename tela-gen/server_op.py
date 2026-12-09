@@ -49,7 +49,7 @@ import time
 import urllib.request
 
 # --- F1 族版本化（dev-plan §47）：算子身份 = 实现内容 ------------------------
-OP_VERSION = "f883d941ed8a"
+OP_VERSION = "2ae33e0ce3e7"
 OP_FAMILY = "tela"  # 必须等于本文件 stem（gate J 校验）
 
 class _VersionedRegistry:
@@ -62,7 +62,9 @@ class _VersionedRegistry:
                                     description)
 # ---------------------------------------------------------------------------
 
-TELA_BIN = os.environ.get("TELA_BIN", "/opt/tela/tela")
+# v0.4.11 release tar 布局：二进制在 bin/ 子目录（/opt/tela/bin/tela）；
+# 机器上另有 /opt/tela/tela 软链兜底。env 可覆盖。
+TELA_BIN = os.environ.get("TELA_BIN", "/opt/tela/bin/tela")
 TELA_MODELS = os.environ.get(
     "TELA_MODELS", "/var/lib/flowx-inference/models/tela")
 TELA_STATE_DIR = os.environ.get(

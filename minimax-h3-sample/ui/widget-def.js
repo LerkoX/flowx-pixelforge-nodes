@@ -12,6 +12,7 @@ const WIDGET_SPEC = {
     { key: 'guide_frame_idx', label: '引导锚点帧（0=开头，负值倒数）', kind: 'text', default: 0, advanced: true },
     { key: 'inpaint_video', label: 'inpaint 源视频（可空，inpaint/V2V）', kind: 'text', mono: true },
     { key: 'inpaint_mask', label: 'inpaint 遮罩视频（可空）', kind: 'text', mono: true },
+    { key: 'inpaint_latent', label: 'LATENT 直连（一采 latent，推荐，免 VAE 往返）', kind: 'text', mono: true },
     { key: 'inpaint_mode', label: '二次采样语义（mix=旧每步掺源会崩塌 / img2img=真重采样）', kind: 'select', options: [{ value: 'mix', label: 'mix（旧版，逐行混合）' }, { value: 'img2img', label: 'img2img（真重采样，推荐）' }], default: 'mix' },
     { key: 'img2img_audio', label: 'img2img 保留原音效（1=音频同 t 起点 / 0=重新生成）', kind: 'select', options: [{ value: 1, label: '1 保留原音效' }, { value: 0, label: '0 重新生成' }], default: 1 },
     { key: 'inpaint_soft', label: 'inpaint_soft（mix=重绘权重；img2img=保留强度 0~1）', kind: 'slider', min: 0, max: 1, step: 0.05, default: 1, advanced: true },

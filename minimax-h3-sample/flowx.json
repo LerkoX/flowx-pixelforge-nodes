@@ -2,7 +2,7 @@
   "name": "minimax-h3-sample",
   "displayName": "MiniMax H3 采样",
   "description": "MiniMax-H3 采样（gen 的拆分段）：编码条件 → 去噪循环 → 音视频联合 LATENT（不解码）。cond 必填（接 h3-text-encode）；输出 latent 接 minimax-h3-decode。fl2va/t2va/ref2va/inpaint 全支持（参数口径与 gen 一致）。分钟级任务，走异步 /jobs+轮询。自包含节点：server_op.py 运行时自注册（需服务端 INFERENCE_TOKEN）。",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "author": "flowx-team",
   "tags": [
     "minimax",
@@ -117,6 +117,13 @@
       "name": "inpaint_video",
       "type": "string",
       "description": "可选：局部编辑源视频对象 ID（load-video 输出）。与 inpaint_mask 同时接线——遮罩外画面冻结，仅重绘遮罩区（人物替换）",
+      "required": false
+    },
+    {
+      "name": "inpaint_latent",
+      "type": "string",
+      "description": "LATENT 直连（推荐）：一采 minimax-h3-sample 的 latent 输出直接接入（{{ Pass1Sample.latent }}），跳过 VAE 往返。与 inpaint_video 二选一，latent 优先",
+      "default": "",
       "required": false
     },
     {

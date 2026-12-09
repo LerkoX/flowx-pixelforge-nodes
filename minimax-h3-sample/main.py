@@ -60,7 +60,12 @@ def main():
         inputs["guide_video"] = ref(guide_id)
         inputs["guide_frame_idx"] = param("guide_frame_idx", 0, int)
     ipv = param("inpaint_video", "")
+    ilv = param("inpaint_latent", "")
     ipm = param("inpaint_mask", "")
+    if ilv:
+        # LATENT 直连二采（社区实践）：一采 latent 直接进 img2img 通路
+        inputs["inpaint_latent"] = ref(ilv)
+        inputs["inpaint_mode"] = "img2img"
     if ipv or ipm:
         if ipm and not ipv:
             raise RuntimeError("inpaint_mask 必须配合 inpaint_video 接线")

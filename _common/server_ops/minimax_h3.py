@@ -65,7 +65,7 @@ Comfy-Org 发布时已固定，ComfyUI 原生即此路径）；
 同 seed 逐字节一致验证，只能用 PSNR + 人眼 + 锐度/闪烁对比。
 """
 
-OP_VERSION = "0a3edfc98608"
+OP_VERSION = "8187496b2b54"
 OP_FAMILY = "minimax_h3"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -1394,6 +1394,29 @@ def _prepare_img2img(pipe, inpaint_video, *, num_frames=0, height=0,
 
     vdata = inpaint_video
     audio, sample_rate = None, None
+    # ── LATENT 直连（社区二采实践：一采 latent 空间直接精修，免 VAE decode/
+    # encode 往返 ~100s 且零往返损失）。h3_latent 对象的 latents 是归一化
+    # 空间 5D (1,C,t,h,w)——与下方像素路径产出的 src5d 同空间同语义；
+    # audio_latents 是 (2, C_audio, n)，转 channel-major (2n, C) 行布局。
+    if isinstance(vdata, dict) and vdata.get("kind") == "h3_latent":
+        src5d = vdata["latents"].float()
+        audio_lat = None
+        alat = vdata.get("audio_latents")
+        if want_audio and alat is not None and getattr(pipe, "audio_vae", None) is not None:
+            a = alat.float()
+            if a.dim() == 3:  # (2, C, n) → channel-major (2n, C)
+                audio_lat = a.permute(0, 2, 1).reshape(-1, a.shape[1]).contiguous()
+        elif want_audio:
+            print("[minimax-h3] img2img(latent): 一采 latent 无音轨，音频全新生成",
+                  flush=True)
+        torch.cuda.empty_cache()
+        print(f"[minimax-h3] img2img 准备（latent 直连）：src5d="
+              f"{tuple(src5d.shape)}"
+              f"{' + 音轨 ' + str(tuple(audio_lat.shape)) if audio_lat is not None else ''}",
+              flush=True)
+        return {"src5d": src5d, "audio_latents": audio_lat,
+                "canvas_h": int(height), "canvas_w": int(width),
+                "patch_size": tuple(getattr(pipe, "patch_size", (1, 2, 2)))}
     if isinstance(vdata, dict) and vdata.get("frames"):
         frames = list(vdata["frames"])
         audio = vdata.get("audio")
@@ -2658,7 +2681,8 @@ def register(registry):
                      mask_threshold, mask_smooth, mask_feather,
                      sampler, eta, out_keys, op_name="minimax.h3.gen",
                      guide_video=None, guide_frame_idx=0,
-                     inpaint_mode="mix", img2img_audio=1):
+                     inpaint_mode="mix", img2img_audio=1,
+                     inpaint_latent=None):
         """采样公共体（gen/sample 共享）：ref 校验 → inpaint 准备 → 帧数对齐
         → pipe 执行（er_sde / inpaint hook）→ 返回 (out, seed, aligned)。"""
         import random
@@ -2688,6 +2712,16 @@ def register(registry):
         # 强度——无裁切/贴回接缝，治 FaceFix 裁片方案的边界闪动。
         inpaint_ctx = None
         _img2img_mode = str(inpaint_mode or "mix").lower() == "img2img"
+        if inpaint_latent is not None:
+            # LATENT 直连模式：必须 img2img，且忽略 inpaint_video
+            if not _img2img_mode:
+                raise ValueError(
+                    f"{op_name}: inpaint_latent 需配合 inpaint_mode=img2img"
+                    "（latent 直连走真重采样通路）")
+            if inpaint_video is not None:
+                print(f"[minimax-h3] {op_name}: inpaint_latent 优先，"
+                      "忽略 inpaint_video", flush=True)
+                inpaint_video = None
         if inpaint_video is not None and not _img2img_mode:
             # **mmgp 默认设备污染（2026-11-21 三连崩根因实锤）**：
             # Kontext 的 mmgp profile 结束时 torch.set_default_device(
@@ -2740,14 +2774,15 @@ def register(registry):
         # img2img 改为：起点 latent = scale_noise(src, t_start, noise)，
         # schedule 截断到 t>=t_start，全程自由去噪（不挂 hook）。
         img2img_ctx = None
-        if _img2img_mode and inpaint_video is not None:
+        if _img2img_mode and (inpaint_video is not None or inpaint_latent is not None):
             if inpaint_mask is not None:
                 raise ValueError(
                     f"{op_name}: inpaint_mode=img2img 不接受 inpaint_mask"
                     "（img2img 是全帧重采样；局部编辑请用 inpaint_mode=mix）")
             torch.set_default_device("cpu")
             img2img_ctx = _prepare_img2img(
-                pipe, inpaint_video, num_frames=num_frames,
+                pipe, inpaint_latent if inpaint_latent is not None else inpaint_video,
+                num_frames=num_frames,
                 height=height, width=width,
                 want_audio=bool(int(img2img_audio)))
             # 画布未显式给定时跟随源视频（否则官方默认画布与源尺寸不符，
@@ -3260,6 +3295,7 @@ def register(registry):
                 "mask_threshold": "FLOAT", "mask_smooth": "INT",
                 "mask_feather": "INT",
                 "inpaint_mode": "STRING", "img2img_audio": "INT",
+                "inpaint_latent": "LATENT",
                 "num_frames": "INT", "seed": "INT", "steps": "INT",
                 "height": "INT", "width": "INT",
                 "sampler": "STRING", "eta": "FLOAT",
@@ -3279,7 +3315,9 @@ def register(registry):
                     "起点 latent=scale_noise(源, t_start, 噪声) + schedule 截断，"
                     "全程自由去噪不掺源（旧 mix 每步掺源会导致结构崩塌）。"
                     "此时 inpaint_soft = 保留强度（0=全新生成 / 1=不重绘）；"
-                    "img2img_audio=1 让音频走同一 t 起点（保留原音效）。")
+                    "img2img_audio=1 让音频走同一 t 起点（保留原音效）。"
+                    "inpaint_latent（LATENT 直连，社区二采实践）：一采 Sample.latent 直接接入，"
+                    "跳过 VAE decode/encode 往返（省 ~100s 且零往返损失）；优先级高于 inpaint_video。")
     def _op_sample(model, cond=None, image=None, last_image=None,
                    num_frames=125,
                    seed=-1, steps=4, preview_every=0, references="",
@@ -3290,6 +3328,7 @@ def register(registry):
                    mask_schedule="linear", window_start=0.0, window_end=1.0,
                    mask_threshold=0.5, mask_smooth=3, mask_feather=0,
                    inpaint_mode="mix", img2img_audio=1,
+                   inpaint_latent=None,
                    sampler="euler", eta=1.0):
         pipe = model
         prompt, restore = _cond_apply(pipe, cond, references, image,
@@ -3311,7 +3350,8 @@ def register(registry):
                     out_keys=["latents", "audio_latents"],
                     op_name="minimax.h3.sample",
                     guide_video=guide_video, guide_frame_idx=guide_frame_idx,
-                    inpaint_mode=inpaint_mode, img2img_audio=img2img_audio)
+                    inpaint_mode=inpaint_mode, img2img_audio=img2img_audio,
+                    inpaint_latent=inpaint_latent)
         finally:
             restore()
 

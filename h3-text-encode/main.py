@@ -41,6 +41,8 @@ def main():
     tcf = param("text_cond_file", "")
     if tcf.strip():
         inputs["text_cond_file"] = tcf.strip()
+    if refs.strip():
+        inputs["ref_short_edge"] = param("ref_short_edge", 0, int)
     nf = param("num_frames", 0, int)
     if nf > 0:
         inputs["num_frames"] = nf

@@ -49,7 +49,7 @@ import time
 import urllib.request
 
 # --- F1 族版本化（dev-plan §47）：算子身份 = 实现内容 ------------------------
-OP_VERSION = "2ae33e0ce3e7"
+OP_VERSION = "6d66a653894a"
 OP_FAMILY = "tela"  # 必须等于本文件 stem（gate J 校验）
 
 class _VersionedRegistry:
@@ -453,9 +453,9 @@ def register(registry):
             tmp_files.append(wav)
             refs.append(wav)
         if not refs:
-            raise ValueError(
-                "tela.gen: 无任何参考输入——纯 T2V 也需 frames>0（图像参考/"
-                "驱动视频至少给一个，或显式 size+frames）")
+            # 纯 T2V 是 tela 原生支持路径（无 refs 时用 size/frames 显式给
+            # 画布，缺省走 preset 默认）；合法性由 tela /render 自校验。
+            print("[tela] 纯 T2V（无参考输入）", flush=True)
 
         # ---- 请求构造（契约：serve.h parse_render_json）
         out_ext = ".png" if int(frames) == 1 else ".mp4"

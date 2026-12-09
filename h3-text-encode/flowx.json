@@ -1,6 +1,6 @@
 {
   "name": "h3-text-encode",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "displayName": "H3 文本编码",
   "description": "MiniMax-H3 文本编码：prompt → COND（与 SD 的 clip-text-encode 对齐）。按 image/last_image/references 自动分派 t2va / fl2va / ref2va 三种呈现方式；image/last_image 原样透传（gen 还要用它们做 keyframe latent）——画布上一条线进、两条线出。同一 prompt 多次生成可复用同一 cond，省掉重复编码。开投影 TE 后产出近似条件（不能用同 seed 逐字节验证）。",
   "author": "flowx-team",
@@ -120,6 +120,13 @@
       "description": "job 超时（秒）",
       "required": false,
       "default": 1800
+    },
+    {
+      "name": "ref_short_edge",
+      "type": "integer",
+      "description": "参考图短边保持值（高清参考）：0=跟随生成画布短边（默认，省显存但脸部参考缩水）；>0 如 768=参考图短边钉在 768（token +25%，身份细节显著提升）",
+      "default": 0,
+      "required": false
     }
   ],
   "files": [

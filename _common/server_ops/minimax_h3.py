@@ -65,7 +65,7 @@ Comfy-Org 发布时已固定，ComfyUI 原生即此路径）；
 同 seed 逐字节一致验证，只能用 PSNR + 人眼 + 锐度/闪烁对比。
 """
 
-OP_VERSION = "8187496b2b54"
+OP_VERSION = "513b7676bfb5"
 OP_FAMILY = "minimax_h3"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -2008,21 +2008,28 @@ from contextlib import contextmanager as _contextmanager
 
 
 @_contextmanager
-def _ref_canvas_override(pipe, height, width):
+def _ref_canvas_override(pipe, height, width, ref_edge=0):
     """参考画布对齐目标尺寸（Viggle 训练布局；exec 2049~2057 + 2237 实锤）：
     diffusers 默认把参考图归一到发布画布（短边 2048！）——每图 VAE latent
     ~29k token，多参考时 denoise 注意力序列翻倍，24G 卡必 OOM。按目标
     尺寸覆盖三配置，退出恢复。FrozenDict 双存储（dict 项 + 实例属性），
-    两处都必须绕过 frozen 检查直接写。height/width 任一缺失时不动。"""
+    两处都必须绕过 frozen 检查直接写。height/width 任一缺失时不动。
+
+    ref_edge>0：参考图短边保持该值（高清参考，用户 2026-12-09 反馈脸部
+    参考被缩到 480 后身份信号缩水、采样期脸部崩坏）。max_pixels 同步放宽到
+    ref_edge²——否则 1024² 脸部特写仍被 max_pixels 压缩。生成画布由调用
+    kwargs 显式给定不受影响；代价是条件 vision token 增多（480→768 约
+    3.6k→9.2k/4 图，denoise 序列 +25% 左右，sequential offload 可承受）"""
     import collections as _cl
     _th, _tw = int(height or 0), int(width or 0)
     if not (_th and _tw):
         yield
         return
     _se = min(_th, _tw)
+    _re = int(ref_edge) if int(ref_edge) > 0 else _se
     _keys = (("canvas_short_edge", _se),
-             ("canvas_max_pixels", _th * _tw),
-             ("reference_image_short_edge", _se))
+             ("canvas_max_pixels", max(_th * _tw, _re * _re)),
+             ("reference_image_short_edge", _re))
     _backup = {}
     for _k, _v in _keys:
         try:
@@ -2682,7 +2689,7 @@ def register(registry):
                      sampler, eta, out_keys, op_name="minimax.h3.gen",
                      guide_video=None, guide_frame_idx=0,
                      inpaint_mode="mix", img2img_audio=1,
-                     inpaint_latent=None):
+                     inpaint_latent=None, ref_short_edge=0):
         """采样公共体（gen/sample 共享）：ref 校验 → inpaint 准备 → 帧数对齐
         → pipe 执行（er_sde / inpaint hook）→ 返回 (out, seed, aligned)。"""
         import random
@@ -3137,7 +3144,7 @@ def register(registry):
                     "开投影 TE 后本算子产出近似条件（不能逐字节验证）")
     def _op_encode(model, prompt="", image=None, last_image=None,
                    references="", height=0, width=0, text_cond_file="",
-                   num_frames=0):
+                   num_frames=0, ref_short_edge=0):
         from diffusers.modular_pipelines import PipelineState
 
         if text_cond_file:
@@ -3255,7 +3262,8 @@ def register(registry):
         try:
             # 参考画布对齐目标（默认 2048 短边 → 多参考显存炸弹，
             # 见 _ref_canvas_override docstring）
-            with _ref_canvas_override(pipe, height, width):
+            with _ref_canvas_override(pipe, height, width,
+                                      ref_edge=int(ref_short_edge or 0)):
                 for name in ("before_encode", "text_encoder"):
                     blk = blocks[name]
                     _, state = blk(pipe, state)
@@ -3328,7 +3336,7 @@ def register(registry):
                    mask_schedule="linear", window_start=0.0, window_end=1.0,
                    mask_threshold=0.5, mask_smooth=3, mask_feather=0,
                    inpaint_mode="mix", img2img_audio=1,
-                   inpaint_latent=None,
+                   inpaint_latent=None, ref_short_edge=0,
                    sampler="euler", eta=1.0):
         pipe = model
         prompt, restore = _cond_apply(pipe, cond, references, image,
@@ -3340,7 +3348,8 @@ def register(registry):
         torch.cuda.empty_cache()
         try:
             # 参考画布对齐目标（多参考时默认 2048 短边是显存炸弹）
-            with _ref_canvas_override(pipe, height, width):
+            with _ref_canvas_override(pipe, height, width,
+                                      ref_edge=int(ref_short_edge or 0)):
                 out, seed, aligned = _gen_execute(
                     pipe, prompt, image, last_image, num_frames, seed, steps,
                     references, height, width, inpaint_video, inpaint_mask,
@@ -3351,7 +3360,8 @@ def register(registry):
                     op_name="minimax.h3.sample",
                     guide_video=guide_video, guide_frame_idx=guide_frame_idx,
                     inpaint_mode=inpaint_mode, img2img_audio=img2img_audio,
-                    inpaint_latent=inpaint_latent)
+                    inpaint_latent=inpaint_latent,
+                    ref_short_edge=ref_short_edge)
         finally:
             restore()
 

@@ -86,6 +86,7 @@ def main():
         # 二次采样语义：mix=旧逐行混合（每步掺源，会崩塌）/ img2img=真重采样
         inputs["inpaint_mode"] = (param("inpaint_mode", "mix") or "mix").strip()
         inputs["img2img_audio"] = param("img2img_audio", 1, int)
+    inputs["ref_short_edge"] = param("ref_short_edge", 0, int)
     inputs["sampler"] = param("sampler", "euler")
     inputs["eta"] = float(param("eta", "1.0") or "1.0")
     mode = ("inpaint" if (ipv and ipm)

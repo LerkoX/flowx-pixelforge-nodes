@@ -1,0 +1,234 @@
+{
+  "name": "tela-gen",
+  "version": "1.0.0",
+  "displayName": "tela 生成（H3）",
+  "description": "tela render：参考图/驱动视频/音频参考 → POST /render → mp4/png 入库。refs 顺序即语义（<Picture 1..N> → <Video 1> → <Audio 1>）。需先跑 tela-load（serve 就绪）。T2V/Ref2VA/FL2V/静图全模态；长视频用 window_* 参数",
+  "category": "video",
+  "language": "python",
+  "inputs": [],
+  "outputs": [
+    {
+      "name": "video",
+      "type": "VIDEO",
+      "description": "生成视频（frames>1 时输出，静图时为空）"
+    },
+    {
+      "name": "image",
+      "type": "IMAGE",
+      "description": "生成静图（frames=1 时输出）"
+    },
+    {
+      "name": "frames",
+      "type": "int",
+      "description": "帧数"
+    },
+    {
+      "name": "width",
+      "type": "int",
+      "description": "帧宽"
+    },
+    {
+      "name": "height",
+      "type": "int",
+      "description": "帧高"
+    },
+    {
+      "name": "seed",
+      "type": "int",
+      "description": "实际使用的种子（seed=-1 时由 tela 随机生成）"
+    },
+    {
+      "name": "wall_s",
+      "type": "float",
+      "description": "tela 端渲染耗时（秒，含 encode/sample/decode）"
+    }
+  ],
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": true,
+      "description": "推理服务地址"
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "description": "Studio 宿主机侧可达地址（留空同 service_url）"
+    },
+    {
+      "name": "image",
+      "type": "string",
+      "required": false,
+      "description": "主参考图对象 ID（<Picture 1>，如 LoadImage.image / Gen.image）；多参考图用 image_refs 逗号补充"
+    },
+    {
+      "name": "image_refs",
+      "type": "string",
+      "required": false,
+      "description": "补充参考图对象 ID，逗号分隔（排 image 之后，编号顺延）"
+    },
+    {
+      "name": "guide",
+      "type": "string",
+      "required": false,
+      "description": "驱动视频对象 ID（<Video 1>，LoadVideo.video 等）——ref2va 人物替换/动作驱动"
+    },
+    {
+      "name": "audio",
+      "type": "string",
+      "required": false,
+      "description": "音频参考对象 ID（<Audio 1>，LoadAudio.audio）"
+    },
+    {
+      "name": "prompt",
+      "type": "string",
+      "required": true,
+      "description": "正向提示词。Ref2VA 用六段结构化格式（subject_definitions/summary/...）效果远好于单句"
+    },
+    {
+      "name": "prompt_neg",
+      "type": "string",
+      "default": "",
+      "description": "负向提示词（仅 cfg>1.0 时生效）"
+    },
+    {
+      "name": "size",
+      "type": "string",
+      "default": "0.92mp",
+      "description": "输出分辨率：WxH（32 倍数，如 736x1312）或 Xmp（如 0.92mp/4mp/16mp）。留空=跟随 guide 画幅"
+    },
+    {
+      "name": "frames",
+      "type": "integer",
+      "default": 0,
+      "description": "帧数：0=自动（图像输入→1 帧静图 / guide→跟随长度）；视频须 17k+5（73/124/209/243）"
+    },
+    {
+      "name": "seed",
+      "type": "integer",
+      "default": -1,
+      "description": "随机种子（-1=随机）"
+    },
+    {
+      "name": "sampler",
+      "type": "string",
+      "default": "",
+      "description": "采样器 lcm|euler|piflow（空=lcm 默认；piflow 供 pi-H3 适配器）"
+    },
+    {
+      "name": "steps",
+      "type": "integer",
+      "default": 0,
+      "description": "步数（0=调度表默认长度；lcm 默认 6 步）"
+    },
+    {
+      "name": "cfg",
+      "type": "float",
+      "default": 1.0,
+      "description": "CFG 强度（1.0=无 CFG；>1.0 需配 prompt_neg）"
+    },
+    {
+      "name": "shift",
+      "type": "string",
+      "default": "",
+      "description": "双时钟流偏移 V/A（空=引擎默认 12/3；LightX2V 8 步用 6/3）。经 options 透传"
+    },
+    {
+      "name": "audio_mode",
+      "type": "string",
+      "default": "",
+      "description": "音频模式 forced|generate|none（空=跟随 guide 有无）"
+    },
+    {
+      "name": "ref_mp",
+      "type": "float",
+      "default": 0.92,
+      "description": "参考图目标分辨率（mp，tela Lanczos 重采样到 32 倍数；0=原图直传）"
+    },
+    {
+      "name": "crf",
+      "type": "integer",
+      "default": 16,
+      "description": "H.264 CRF（0 无损 ~51 低质量）"
+    },
+    {
+      "name": "window_frames",
+      "type": "integer",
+      "default": 0,
+      "description": "长视频时间窗长度（如 141；0=单次全景）——60s+ 长视频用，显存恒定"
+    },
+    {
+      "name": "window_overlap",
+      "type": "integer",
+      "default": 0,
+      "description": "窗口重叠帧数（如 39）"
+    },
+    {
+      "name": "window_blend",
+      "type": "string",
+      "default": "",
+      "description": "接缝混合：auto/average（引导 V2V）/pin（无引导钉历史）"
+    },
+    {
+      "name": "extra_options",
+      "type": "string",
+      "default": "",
+      "description": "追加 options key=value 逗号分隔（如 ref_cache=dna,step_cache=tea）"
+    },
+    {
+      "name": "render_timeout",
+      "type": "integer",
+      "default": 3600,
+      "description": "/render HTTP 超时秒数（tela 同步接口，长视频窗口化会很久）"
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "description": "推理服务访问令牌"
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "default": 4200,
+      "description": "job 超时秒数"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "default": 5,
+      "description": "轮询间隔秒数"
+    }
+  ],
+  "executor": {
+    "supportedTypes": [
+      "local",
+      "docker"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "server_op.py"
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 330,
+    "height": 560,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2",
+  "timeout": 4300,
+  "author": "flowx-team",
+  "icon": "🎥",
+  "tags": [
+    "video",
+    "inference",
+    "minimax-h3",
+    "tela"
+  ]
+}

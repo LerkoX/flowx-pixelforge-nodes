@@ -1,0 +1,126 @@
+{
+  "name": "tela-load",
+  "version": "1.0.0",
+  "displayName": "tela 引擎装载",
+  "description": "启动/复用 tela serve sidecar（sfumato-ai/tela 裸金属 C++20/CUDA 推理引擎，MiniMax-H3 INT4/W4A8）。幂等：进程存活+health ready+配置指纹一致则复用，否则重启。权重：HF sfumato-ai/MiniMax-H3-INT4（11.8GB 自包含，sm_86+）+ Comfy-Org/MiniMax-H3 的 TE/VAE，按 tela --models 目录布局落位（见节点 README）",
+  "category": "video",
+  "language": "python",
+  "inputs": [],
+  "outputs": [
+    {
+      "name": "server",
+      "type": "string",
+      "description": "serve 状态 JSON 串（port/gpu/vram/checkpoint/pid/reused），供 tela-gen 隐式使用（gen 自动读共享状态文件，无需接线）"
+    }
+  ],
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": true,
+      "description": "推理服务地址"
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "description": "Studio 宿主机侧可达地址（留空同 service_url）"
+    },
+    {
+      "name": "checkpoint",
+      "type": "string",
+      "default": "minimax-h3-ref2va-int4.safetensors",
+      "description": "DiT checkpoint 文件名（在 TELA_MODELS/diffusion_models/ 下解析，也可绝对路径）。可选：minimax-h3-ref2va-int4（图+视频+音频参考）/ minimax-h3-fl2va-int4（首尾帧）/ minimax-h3-image-int4（静图 16MP）。INT4 自包含 11.8GB，加载 ~1.4s"
+    },
+    {
+      "name": "quant",
+      "type": "string",
+      "default": "dit=w4a8",
+      "description": "量化档位，逗号分隔多段。默认 dit=w4a8（INT4 权重配 8bit 激活）；可加 vae-video-dec=int8 等。空串=用 preset 默认"
+    },
+    {
+      "name": "vram_budget",
+      "type": "string",
+      "default": "auto",
+      "description": "显存硬顶：auto/6gb/8gb/12gb/16gb。与 Python 侧 H3/Wan 组件同卡混跑时建议 8gb 档"
+    },
+    {
+      "name": "lora",
+      "type": "string",
+      "default": "",
+      "description": "LoRA 规格，逗号分隔多个：file[:strength[:fold|branch|ref]]。file 在 TELA_MODELS/loras/ 下解析；'none' 清 preset 默认 LoRA。branch=运行时分支（INT4 权重不重写），fold=折叠进权重（慢但零运行时开销）"
+    },
+    {
+      "name": "spark",
+      "type": "integer",
+      "default": 1,
+      "description": "Spark-H3 块稀疏注意力（1 开 0 关）。开=采样后段视频块 top20% 路由，6 步蒸馏模型省 ~20% 注意力耗时"
+    },
+    {
+      "name": "extra_flags",
+      "type": "string",
+      "default": "",
+      "description": "追加 CLI flags 原样透传（如 --ref-tokens codec --step-cache tea）。空格分隔，shlex 解析"
+    },
+    {
+      "name": "port",
+      "type": "integer",
+      "default": 8765,
+      "description": "tela serve 监听端口（127.0.0.1）"
+    },
+    {
+      "name": "load_timeout",
+      "type": "integer",
+      "default": 600,
+      "description": "等待 /health ready 的秒数（INT4 冷盘首读可能慢）"
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "description": "推理服务访问令牌"
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "default": 900,
+      "description": "job 超时秒数"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "default": 5,
+      "description": "轮询间隔秒数"
+    }
+  ],
+  "executor": {
+    "supportedTypes": [
+      "local",
+      "docker"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "server_op.py"
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": 430,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2",
+  "timeout": 1000,
+  "author": "flowx-team",
+  "icon": "🎬",
+  "tags": [
+    "video",
+    "inference",
+    "minimax-h3",
+    "tela"
+  ]
+}

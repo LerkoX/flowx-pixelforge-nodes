@@ -170,6 +170,9 @@ OP_FAMILIES = {
     "qwen_image.py": ["qwen-image-transformer-load", "qwen-image-te-load",
                       "qwen-image-vae-load", "qwen-image-pipe",
                       "qwen-image-gen"],
+    # tela 族（sfumato-ai/tela 裸金属 C++/CUDA H3 引擎 sidecar）：serve 生命周期
+    # 管理 + 渲染 + 显存释放，三节点共享同族文件
+    "tela.py": ["tela-load", "tela-gen", "tela-free"],
 }
 
 

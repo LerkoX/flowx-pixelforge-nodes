@@ -1,0 +1,78 @@
+{
+  "name": "tela-free",
+  "version": "1.0.0",
+  "displayName": "tela 显存释放",
+  "description": "tela serve POST /free：回收 DiT/codec 显存（~12.7GiB，下次 render 自动恢复 ~473ms）。流水线里 tela 段与 H3/Wan Python 组件切换时插入，避免显存互斥",
+  "category": "video",
+  "language": "python",
+  "inputs": [],
+  "outputs": [
+    {
+      "name": "freed",
+      "type": "string",
+      "description": "/free 响应 JSON（ok/vram_free_mb/vram_total_mb）"
+    }
+  ],
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": true,
+      "description": "推理服务地址"
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "description": "Studio 宿主机侧可达地址（留空同 service_url）"
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "description": "推理服务访问令牌"
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "default": 300,
+      "description": "job 超时秒数"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "default": 5,
+      "description": "轮询间隔秒数"
+    }
+  ],
+  "executor": {
+    "supportedTypes": [
+      "local",
+      "docker"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "server_op.py"
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 300,
+    "height": 240,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2",
+  "timeout": 400,
+  "author": "flowx-team",
+  "icon": "🧹",
+  "tags": [
+    "video",
+    "inference",
+    "minimax-h3",
+    "tela"
+  ]
+}

@@ -49,7 +49,7 @@ import time
 import urllib.request
 
 # --- F1 族版本化（dev-plan §47）：算子身份 = 实现内容 ------------------------
-OP_VERSION = "6d66a653894a"
+OP_VERSION = "eb99cbf94bd8"
 OP_FAMILY = "tela"  # 必须等于本文件 stem（gate J 校验）
 
 class _VersionedRegistry:
@@ -477,6 +477,11 @@ def register(registry):
         if int(steps) > 0:
             payload["steps"] = int(steps)
         am = str(audio_mode or "").strip()
+        if not am:
+            # 对齐 tela CLI 语义「forced with guide, else generate」：
+            # 有音频参考 → forced（用输入音轨）；无参考 → generate（H3 联合
+            # 生成 32kHz 音轨，T2V 静片问题 2026-12-09 首跑实证）
+            am = "forced" if audio is not None else "generate"
         if am:
             payload["audio"] = am
         if 0 <= int(crf) <= 51:

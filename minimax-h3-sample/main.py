@@ -95,6 +95,16 @@ def main():
         inputs["img2img_upscale"] = float(param("img2img_upscale", "0") or "0")
         inputs["img2img_upscale_tier"] = param("img2img_upscale_tier", 2, int)
     inputs["ref_short_edge"] = param("ref_short_edge", 0, int)
+    # Fun ControlNet-Union 控制视频（Depth/Canny/Pose 等 8 种，灰度逐帧硬对齐）
+    cv_id = param("control_video", "")
+    if cv_id:
+        inputs["control_video"] = ref(cv_id)
+        inputs["fun_strength"] = float(param("fun_strength", "1.0") or "1.0")
+        inputs["fun_start"] = float(param("fun_start", "0.0") or "0.0")
+        inputs["fun_end"] = float(param("fun_end", "1.0") or "1.0")
+        mode_fun = "fun-control"
+    else:
+        mode_fun = ""
     inputs["sampler"] = param("sampler", "euler")
     inputs["eta"] = float(param("eta", "1.0") or "1.0")
     mode = ("inpaint" if (ipv and ipm)
@@ -103,6 +113,8 @@ def main():
             else "ref2va" if refs.strip()
             else "guide" if guide_id
             else ("fl2va" if (image_id or last_id) else "t2va"))
+    if mode_fun:
+        mode += "+" + mode_fun
     print(f"[minimax-h3-sample] mode={mode} frames={inputs['num_frames']} "
           f"steps={inputs['steps']} seed={inputs['seed']}"
           + (f" guide@{inputs.get('guide_frame_idx', 0)}" if guide_id else ""),

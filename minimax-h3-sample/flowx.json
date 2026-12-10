@@ -2,7 +2,7 @@
   "name": "minimax-h3-sample",
   "displayName": "MiniMax H3 采样",
   "description": "MiniMax-H3 采样（gen 的拆分段）：编码条件 → 去噪循环 → 音视频联合 LATENT（不解码）。cond 必填（接 h3-text-encode）；输出 latent 接 minimax-h3-decode。fl2va/t2va/ref2va/inpaint 全支持（参数口径与 gen 一致）。分钟级任务，走异步 /jobs+轮询。自包含节点：server_op.py 运行时自注册（需服务端 INFERENCE_TOKEN）。",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "author": "flowx-team",
   "tags": [
     "minimax",
@@ -166,6 +166,34 @@
       "required": false,
       "default": 0,
       "description": "原生 inpaint（ComfyUI denoise_mask 移植）：保留行时间戳钉 0.999 + 速度置零，替代每步回拉钩子——治遮罩内分布外碎裂纹理。1=开（人物替换推荐），0=旧回拉（脸部修复等已定版链路保持）"
+    },
+    {
+      "name": "control_video",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "Fun ControlNet-Union 灰度控制视频对象 ID（Depth/Canny/Pose 等 8 种），逐帧硬对齐。须与生成帧数/画布严格一致（17n+5 帧、同 H×W）。配 fun-control-load + fun-control-apply 接线"
+    },
+    {
+      "name": "fun_strength",
+      "type": "float",
+      "required": false,
+      "default": 1.0,
+      "description": "Fun ControlNet 控制强度（多控制叠加按比例分配，如 Depth 0.3 + Pose 0.7）"
+    },
+    {
+      "name": "fun_start",
+      "type": "float",
+      "required": false,
+      "default": 0.0,
+      "description": "Fun ControlNet sigma 窗口起点（0=从最高噪声步开始控制）"
+    },
+    {
+      "name": "fun_end",
+      "type": "float",
+      "required": false,
+      "default": 1.0,
+      "description": "Fun ControlNet sigma 窗口终点（1=控制全程；调低让控制在中后期退出保留纹理——深度是平滑灰度无表面细节，全程拉满会压制画质）"
     },
     {
       "name": "inpaint_init",

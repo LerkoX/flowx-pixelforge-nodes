@@ -49,7 +49,8 @@ family_nodes() {
 wan-te-load wan-text-encode wan-transformer-load wan-vace wan-vae-load" ;;
     minimax_h3)  echo "minimax-h3-sample minimax-h3-decode \
 h3-text-encode minimax-h3-transformer-load minimax-h3-te-load \
-minimax-h3-vae-load minimax-h3-pipe minimax-h3-lora-load" ;;
+minimax-h3-vae-load minimax-h3-pipe minimax-h3-lora-load \
+minimax-h3-fun-control-load minimax-h3-fun-control-apply" ;;
     video_mask)    echo "video-person-mask" ;;
     video_face)    echo "video-face-crop video-face-stitch video-flow-lock" ;;
     qwen_image)    echo "qwen-image-transformer-load qwen-image-te-load \

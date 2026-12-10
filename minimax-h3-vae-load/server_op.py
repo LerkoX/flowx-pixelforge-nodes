@@ -65,7 +65,7 @@ Comfy-Org 发布时已固定，ComfyUI 原生即此路径）；
 同 seed 逐字节一致验证，只能用 PSNR + 人眼 + 锐度/闪烁对比。
 """
 
-OP_VERSION = "c3ef4886cc51"
+OP_VERSION = "cc1c166bfd97"
 OP_FAMILY = "minimax_h3"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -787,6 +787,7 @@ class _FunControlBlock(nn.Module):
         super().__init__()
         from diffusers.models.transformers.transformer_minimax_h3 import (
             MiniMaxH3AdaLayerNormModulation, MiniMaxH3Attention)
+        from diffusers.models.attention import FeedForward
 
         self.norm1 = nn.RMSNorm(hidden, eps=eps)
         self.attn = MiniMaxH3Attention(
@@ -968,6 +969,11 @@ def _build_fun_controlnet(path):
     if missing:
         raise ValueError(f"fun controlnet 缺权重 {len(missing)} 项：{missing[:6]}")
     model.eval()
+    # 控制网上卡：int8 常驻 4.2GB + bf16 层，激活期全在 cuda（采样期
+    # hidden_states 在 cuda:0；CPU 常驻会撞 "cuda:0 and cpu"）。
+    # 24GB 卡：transformer int8 常驻 + 控制网 4.2GB + 激活，余量充足。
+    if torch.cuda.is_available():
+        model.to("cuda")
     info = {"curve": curve, "injection_layers": injection_layers,
             "post_norm": post_norm}
     print(f"[minimax-h3] fun controlnet ready（int8 {n_q} 层 / "
@@ -1107,10 +1113,18 @@ class _FunControlPatch:
         import torch
 
         device = h.device
+        if self.control_latent_rows is None:
+            raise ValueError("minimax.h3: init_stream 前 control_latent_rows 为 "
+                             "None——prepare_control 未跑（_layout 未初始化）。"
+                             "patch_id=" + str(id(self)))
         rows = torch.zeros(h.shape[1], self.control_latent_rows.shape[1],
                            dtype=torch.float32, device=device)
         vid_pos = self._video_positions  # install 时缓存
         upd = self._video_update_mask     # 目标行 bool mask
+        if vid_pos.device != device:
+            vid_pos = vid_pos.to(device)
+        if upd.device != device:
+            upd = upd.to(device)
         rows[vid_pos] = torch.where(
             upd.unsqueeze(-1), self.control_latent_rows.to(device),
             torch.zeros_like(self.control_latent_rows).to(device))
@@ -1140,12 +1154,12 @@ class _FunControlPatch:
             for i, orig in self._saved_forwards.items():
                 self._tr.transformer_blocks[i].forward = orig
             self._installed = False
-        # 资源释放
+        # 资源释放（⚠️ control_latent_rows 不能清——控制流是跨激活步的
+        # 持久数据；每步 restore 后下一步 install 还要用。只清 per-step 缓存）
         self.control_rows = None
         self.pristine_rows = None
         self.pristine_out = None
         self.control_rows_out = None
-        self.control_latent_rows = None
         import gc
         gc.collect()
         try:
@@ -3799,14 +3813,22 @@ class _FunControlHook:
 
         ctx = self.ctx
         pipe = ctx["pipe"]
-        canvas_h = int(getattr(block_state, "height", 0) or 0)
-        canvas_w = int(getattr(block_state, "width", 0) or 0)
+        # loop_step 的 block_state 无 height/width 字段（画布是 before_denoise
+        # 的布局属性，不进 denoise 的 BlockState）。优先用调用方传的显式
+        # height/width（_gen_execute kwargs）；否则用控制视频自身尺寸兜底
+        # （契约：控制视频须与生成画布一致——v1 强校验）
+        canvas_h = int(ctx.get("height") or 0)
+        canvas_w = int(ctx.get("width") or 0)
+        if canvas_h <= 0 or canvas_w <= 0:
+            cv = ctx.get("control_video")
+            if isinstance(cv, dict) and cv.get("frames"):
+                canvas_w, canvas_h = cv["frames"][0].size
         if canvas_h <= 0 or canvas_w <= 0:
             raise ValueError("minimax.h3: fun control 未拿到生成画布"
                              "（height/width 未显式给定时由 layout 填）")
         rows_per_frame = (canvas_h // 16 // 2) * (canvas_w // 16 // 2)
         latent_frames = video_latent_num_frames(
-            int(block_state.num_frames), 17, 5)
+            int(ctx.get("num_frames") or 125), 17, 5)
         target_rows = latent_frames * rows_per_frame
         ctx["_target_video_rows"] = target_rows
         patch = ctx["_patch"]
@@ -3815,6 +3837,12 @@ class _FunControlHook:
             num_target_video_rows=target_rows,
             num_audio_rows=int(getattr(block_state, "num_audio_latents", 0)
                                or 0) * 2)
+        if patch.control_latent_rows is None:
+            raise ValueError("minimax.h3: prepare_control 后 "
+                             "control_latent_rows 仍为 None（_init_layout 未完成）")
+        print(f"[minimax-h3] fun control init rows="
+              f"{patch.control_latent_rows.shape[0]} patch_id={id(patch)}",
+              flush=True)
         ctx["_layout"] = True
 
     def _sigma_of(self, block_state, value, is_percent=False):
@@ -4821,6 +4849,9 @@ def register(registry):
                     "end": float(fun_end),
                     "pipe": pipe,
                     "_patch": _fc_patch,
+                    "height": int(height or 0),
+                    "width": int(width or 0),
+                    "num_frames": int(num_frames),
                 }
 
         seed = seed if seed >= 0 else random.randint(0, 2**32 - 1)

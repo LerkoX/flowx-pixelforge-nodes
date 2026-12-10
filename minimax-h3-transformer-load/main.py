@@ -16,15 +16,12 @@ def main():
     inputs = {
         "transformer": param("transformer",
                              "minimax_h3_fl2va_int8_convrot.safetensors"),
-        "lora": param("lora",
-                      "minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors"),
-        "lora_scale": param("lora_scale", 1.0, float),
         "dtype": param("dtype", "bf16"),
         "offload": param("offload", "sequential"),
     }
     print(f"[h3-tr-load] transformer={inputs['transformer']} "
-          f"lora={inputs['lora'] or 'none'} dtype={inputs['dtype']} "
-          f"offload={inputs['offload']}", flush=True)
+          f"dtype={inputs['dtype']} offload={inputs['offload']} "
+          f"（LoRA 走独立节点 h3.lora_apply）", flush=True)
 
     jid = submit_job(url, {"name": "minimax.h3.transformer_load",
                            "inputs": inputs}, tok)

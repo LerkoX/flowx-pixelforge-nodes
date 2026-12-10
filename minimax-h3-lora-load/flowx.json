@@ -1,7 +1,7 @@
 {
   "name": "minimax-h3-lora-load",
-  "displayName": "H3 LoRA 挂载（独立）",
-  "description": "H3 LoRA 统一入口（独立节点）：逗号分隔多挂，每项可带 @强度。输出配置串接 minimax-h3-transformer-load 的 lora 参数。akatz character-swap 官方配方：swap_v1.5@1.0 + fl2v_turbo_8step@1.0",
+  "displayName": "H3 LoRA 挂载（真·合并）",
+  "description": "H3 LoRA 独立合并节点：对已加载的 transformer 组件原地挂 LoRA 旁路（register_buffer 随 offload 上下卡，幂等防重复挂载）。接法：TrLoad → 本节点 → Pipe。lora 逗号分隔多挂 name@强度。注意：合并不可逆，换组合需先驱逐组件（/model/unload 或重启服务）",
   "category": "video",
   "language": "python",
   "entry": "main.py",
@@ -27,10 +27,10 @@
       "description": "服务令牌"
     },
     {
-      "name": "model",
+      "name": "transformer",
       "type": "string",
-      "required": false,
-      "description": "上游 MODEL（可选，仅作依赖锚点）"
+      "required": true,
+      "description": "上游 TRANSFORMER 组件（接 minimax-h3-transformer-load.transformer）"
     },
     {
       "name": "lora",
@@ -61,9 +61,9 @@
   ],
   "outputs": [
     {
-      "name": "lora_config",
-      "type": "string",
-      "description": "归一化配置串 → 接 minimax-h3-transformer-load 的 lora 参数"
+      "name": "transformer",
+      "type": "TRANSFORMER",
+      "description": "已合并 LoRA 的 transformer 组件（接 minimax-h3-pipe.transformer）"
     }
   ],
   "files": [
@@ -82,7 +82,7 @@
   },
   "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2",
   "timeout": 2100,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "author": "flowx-team",
   "icon": "🧩",
   "tags": [

@@ -65,7 +65,7 @@ Comfy-Org 发布时已固定，ComfyUI 原生即此路径）；
 同 seed 逐字节一致验证，只能用 PSNR + 人眼 + 锐度/闪烁对比。
 """
 
-OP_VERSION = "1faf46158b8f"
+OP_VERSION = "c3ef4886cc51"
 OP_FAMILY = "minimax_h3"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -4982,6 +4982,43 @@ def register(registry):
         print(f"[h3.lora_load] {len(items)} 项 -> {cfg[:200]}", flush=True)
         return {"lora_config": cfg}
 
+    @registry.register(
+        "h3.lora_apply",
+        inputs={"transformer": "TRANSFORMER", "lora": "STRING",
+                "lora_scale": "FLOAT"},
+        outputs={"transformer": "TRANSFORMER"},
+        description="H3 LoRA 真·挂载（独立节点）：对已加载的 transformer 组件"
+                    "原地挂 LoRA 旁路。安全性：add_lora 走 register_buffer，"
+                    "随模块被 offload hook 整体搬运，offload 武装后挂载也安全。"
+                    "幂等：同一组件重复挂同名@同强度自动跳过（防节点重跑叠加"
+                    "导致效果翻倍）。接法：TrLoad -> lora_apply -> Pipe。"
+                    "注意：合并不可逆——要换不同 LoRA 组合，需先驱逐组件"
+                    "（/model/unload 或重启服务）再重跑 TrLoad。")
+    def _op_lora_apply(transformer, lora="", lora_scale=1.0):
+        m = transformer["model"]
+        applied = getattr(m, "_flowx_loras_applied", None)
+        if applied is None:
+            applied = set()
+            m._flowx_loras_applied = applied
+        todo = []
+        for item in str(lora or "").split(","):
+            item = item.strip()
+            if not item:
+                continue
+            name, _, s = item.partition("@")
+            scale = float(s) if s else float(lora_scale)
+            sig = f"{_os.path.basename(name.strip())}@{scale:g}"
+            if sig in applied:
+                print(f"[h3.lora_apply] 跳过（已挂载）: {sig}", flush=True)
+                continue
+            todo.append((item, sig))
+        for item, sig in todo:
+            _attach_loras(m, item, float(lora_scale))
+            applied.add(sig)
+        print(f"[h3.lora_apply] 新挂 {len(todo)} 项，组件累计 {len(applied)} 项",
+              flush=True)
+        return {"transformer": transformer}
+
 
 
     # ============ 拆分装配算子（SD 风：组件各自加载/设置，pipe 组装）============
@@ -4991,16 +5028,17 @@ def register(registry):
 
     @registry.register(
         "minimax.h3.transformer_load",
-        inputs={"transformer": "STRING", "lora": "STRING",
-                "lora_scale": "FLOAT", "dtype": "STRING", "offload": "STRING"},
+        inputs={"transformer": "STRING", "dtype": "STRING",
+                "offload": "STRING"},
         outputs={"transformer": "TRANSFORMER"},
-        description="H3 transformer 组件加载（int8 反量化 + 可选 LoRA + 逐层 "
-                    "offload + sentinel）。文件名含 ref2va 自动标记参考分区")
+        description="H3 transformer 组件加载（int8 反量化 + 逐层 offload + "
+                    "sentinel）。文件名含 ref2va 自动标记参考分区。"
+                    "LoRA 挂载走独立节点 h3.lora_apply（TrLoad 之后、Pipe 之前）")
     def _op_tr_load(transformer="minimax_h3_fl2va_int8_convrot.safetensors",
-                    lora="", lora_scale=1.0, dtype="bf16", offload="sequential"):
+                    dtype="bf16", offload="sequential"):
         import torch
 
-        key = f"minimax-h3:tr:{transformer}|{lora}@{lora_scale}|{dtype}|{offload}"
+        key = f"minimax-h3:tr:{transformer}|{dtype}|{offload}"
         models = _models()
         if key in models._pipes:
             return {"transformer": models.get(key)}
@@ -5009,8 +5047,6 @@ def register(registry):
         t0 = time.time()
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         m = _build_transformer(tr_path, dtype)
-        if lora:
-            _attach_loras(m, lora, float(lora_scale))
         m = _arm_offload(m, device, offload, "transformer")
         est = _sz_path(tr_path)
         print(f"[minimax-h3] transformer ready {time.time()-t0:.1f}s "

@@ -1,0 +1,129 @@
+{
+  "name": "minimax-h3-fun-control-apply",
+  "displayName": "H3 Fun ControlNet 应用",
+  "description": "MiniMax-H3 Fun ControlNet 应用：CONTROL_NET + MODEL + 控制视频 → MODEL（零拷贝绑定）。深度/结构控制——控制视频与生成帧数/画布严格一致（17n+5 帧、同 H×W）；strength 满强度 1.0；start/end_percent 是 sigma 窗口（ComfyUI 语义，控制只在 σ∈[end,start] 步注入）",
+  "category": "video",
+  "language": "python",
+  "entry": "main.py",
+  "executor": {
+    "supportedTypes": [
+      "local",
+      "docker"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": false,
+      "description": "推理服务地址"
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "Studio 宿主机侧可达地址（可空）"
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "服务令牌"
+    },
+    {
+      "name": "model_ref",
+      "type": "string",
+      "required": true,
+      "description": "MiniMax-H3 MODEL 组件引用 ID",
+      "source": {
+        "nodeRef": "minimax-h3-pipe",
+        "output": "model"
+      }
+    },
+    {
+      "name": "fun_control",
+      "type": "string",
+      "required": true,
+      "description": "fun-control-load 的 CONTROL_NET 输出 ID",
+      "source": {
+        "nodeRef": "minimax-h3-fun-control-load",
+        "output": "fun_control"
+      }
+    },
+    {
+      "name": "control_video",
+      "type": "string",
+      "required": true,
+      "description": "灰度深度视频（或 Canny/Pose 等 8 种控制）。须与生成帧数/画布严格一致"
+    },
+    {
+      "name": "strength",
+      "type": "float",
+      "default": 1.0,
+      "description": "控制强度（多控制叠加时按比例分配，如 Depth 0.3 + Pose 0.7）"
+    },
+    {
+      "name": "start_percent",
+      "type": "float",
+      "default": 0.0,
+      "description": "sigma 窗口起点（0=从最高噪声步开始控制）"
+    },
+    {
+      "name": "end_percent",
+      "type": "float",
+      "default": 1.0,
+      "description": "sigma 窗口终点（1=控制全程；调低让控制在中后期退出，保留纹理——深度视频是平滑灰度无表面细节，全程拉满会压制画质）"
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "required": false,
+      "default": 600,
+      "description": "任务超时（秒）"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "required": false,
+      "default": 3,
+      "description": "轮询间隔（秒）"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "model",
+      "type": "MODEL",
+      "description": "绑定后的 MODEL（接 minimax-h3-sample 的 model_ref）"
+    }
+  ],
+  "files": [
+    "main.py",
+    "server_op.py",
+    "flowx_client.py",
+    "ui/node-widget.js",
+    "ui/widget-def.js"
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 380,
+    "height": 460,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 700,
+  "version": "1.0.0",
+  "author": "flowx-team",
+  "icon": "🎛️",
+  "tags": [
+    "minimax",
+    "h3",
+    "controlnet",
+    "depth",
+    "video"
+  ],
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2"
+}

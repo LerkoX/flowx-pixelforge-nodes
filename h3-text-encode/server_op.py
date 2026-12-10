@@ -65,7 +65,7 @@ Comfy-Org 发布时已固定，ComfyUI 原生即此路径）；
 同 seed 逐字节一致验证，只能用 PSNR + 人眼 + 锐度/闪烁对比。
 """
 
-OP_VERSION = "441dc1dc6656"
+OP_VERSION = "1faf46158b8f"
 OP_FAMILY = "minimax_h3"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -758,6 +758,442 @@ def _build_transformer(path, dtype):
           f" {time.time()-t0:.1f}s", flush=True)
     return model
 
+
+# ---------------------------------------------------------------------------
+# Fun ControlNet-Union（ComfyUI comfy/ldm/minimax/controlnet.py 的 diffusers 移植）
+#
+# 模型事实（读权重 header 实测，2026-12-10）：
+# - control_proj_in [5376,196] fp32：49 通道（= H3 视频 latent 24 + mask 1 +
+#   masked 源 24）经 (1,2,2) patchify 成 196 维/行 → 投影进 5376 隐维
+# - control_blocks.0~9：每块 = H3 DiTBlock（adaln_proj 6×5376×3 + attn 56头
+#   + SwiGLU 14336）+ after_proj；首块额外 before_proj。bf16 + 4 个量化层 int8
+# - metadata：minimax_h3_fun_controlnet=adaln_basis（curve 形，与 pruned int8
+#   convrot 底座同族）、control_blocks_places=[0,5,10,...,45]（v2 10 层，
+#   v1 是 5 层 [0,10,20,30,40]）、inpaint_masked_pixel_mode=post_norm
+# - 键命名是 ComfyUI 风格（attn.qkv_proj 融合 21504 / mlp.fc1 [gate;value]），
+#   与官方转换函数同口径映射进 diffusers 结构
+# ---------------------------------------------------------------------------
+
+class _FunControlBlock(nn.Module):
+    """控制块 = H3 DiTBlock 同构（norm1+attn+norm2+ff+adaln_proj）+ after_proj
+    （+ 首块 before_proj）。前向签名复刻 DiTBlock.forward（用 diffusers 的
+    MiniMaxH3AdaLayerNormModulation：silu→linear→6 段，再由 adaln_indices 逐行
+    index_select 取 shift/scale/gate）——与 ComfyUI DiTBlock 数学等价。
+
+    first_block=True 时带 before_proj（权重键 control_blocks.0.before_proj.*）。"""
+
+    def __init__(self, hidden, heads, head_dim, ffn, t_dim, eps, qk_eps,
+                 first_block=False, use_curves=False):
+        super().__init__()
+        from diffusers.models.transformers.transformer_minimax_h3 import (
+            MiniMaxH3AdaLayerNormModulation, MiniMaxH3Attention)
+
+        self.norm1 = nn.RMSNorm(hidden, eps=eps)
+        self.attn = MiniMaxH3Attention(
+            hidden_size=hidden, heads=heads, dim_head=head_dim,
+            qk_norm_eps=qk_eps)
+        self.norm2 = nn.RMSNorm(hidden, eps=eps)
+        self.ff = FeedForward(
+            hidden, inner_dim=ffn, activation_fn="swiglu", bias=False)
+        self.adaln_proj = MiniMaxH3AdaLayerNormModulation(
+            time_embed_dim=t_dim, hidden_size=hidden)
+        if first_block:
+            self.before_proj = nn.Linear(hidden, hidden, bias=True)
+        self.after_proj = nn.Linear(hidden, hidden, bias=True)
+        self._uses_curves = bool(use_curves)
+
+    def forward(self, hidden_states, temb, adaln_indices, rotary_emb):
+        shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = \
+            self.adaln_proj(temb)
+        residual = hidden_states
+        norm_hidden_states = self.norm1(hidden_states)
+        norm_hidden_states = norm_hidden_states * (
+            1.0 + scale_msa.index_select(0, adaln_indices)
+        ) + shift_msa.index_select(0, adaln_indices)
+        attn_output = self.attn(norm_hidden_states, rotary_emb, None)
+        hidden_states = residual + gate_msa.index_select(
+            0, adaln_indices) * attn_output
+
+        residual = hidden_states
+        norm_hidden_states = self.norm2(hidden_states)
+        norm_hidden_states = norm_hidden_states * (
+            1.0 + scale_mlp.index_select(0, adaln_indices)
+        ) + shift_mlp.index_select(0, adaln_indices)
+        ff_output = self.ff(norm_hidden_states)
+        hidden_states = residual + gate_mlp.index_select(
+            0, adaln_indices) * ff_output
+        return hidden_states
+
+
+def _enable_adaln_curves_fun(fun_model, grid=1025, curve_dim=8):
+    """pruned（curve-form）控制网适配：adaln 投影输入换 curve_dim + 去 SiLU
+    （与 _enable_adaln_curves 同口径，消费底座 time_embedder 产出的
+    (num_t, curve_dim) temb）。curve 表在底座 transformer 上，控制网不持有。"""
+    import types
+
+    for blk in fun_model.control_blocks:
+        mod = blk.adaln_proj
+        lin = mod.linear
+        mod.linear = nn.Linear(curve_dim, lin.out_features,
+                               bias=lin.bias is not None)
+
+        def _fwd(self, temb):
+            out = self.linear(temb.to(self.linear.weight.dtype))
+            out = out.view(-1, 6 * self.hidden_size)
+            return out.chunk(6, dim=-1)
+
+        mod.forward = types.MethodType(_fwd, mod)
+    print(f"[minimax-h3] fun controlnet adaln curves 启用（curve_dim={curve_dim}）",
+          flush=True)
+
+
+class _FunControlNet(nn.Module):
+    """MiniMax-H3 Fun ControlNet-Union 控制网（纯加载载体，推理逻辑在
+    _FunControlPatch）。结构对齐 ComfyUI MiniMaxH3FunControl：
+    control_proj_in fp32 + control_blocks（首块带 before_proj）。
+
+    injection_layers：从 metadata.control_blocks_places 读（v2=[0,5,...,45]
+    10 层 / v1=[0,10,20,30,40] 5 层），必须与 control_blocks 数量一致。"""
+
+    def __init__(self, injection_layers, use_curves=False):
+        super().__init__()
+        layers = tuple(int(x) for x in injection_layers)
+        if not layers or layers[0] != 0:
+            raise ValueError("fun controlnet injection_layers 必须从 0 开始")
+        if layers != tuple(sorted(set(layers))):
+            raise ValueError("fun controlnet injection_layers 必须唯一递增")
+        self.injection_layers = layers
+        self.use_curves = bool(use_curves)
+        self.control_proj_in = nn.Linear(196, 5376, bias=True,
+                                         dtype=torch.float32)
+        self.control_blocks = nn.ModuleList([
+            _FunControlBlock(5376, 56, 128, 14336, 8 if use_curves else 2688,
+                             1e-5, 1e-5, first_block=(i == 0),
+                             use_curves=use_curves)
+            for i in range(len(layers))])
+
+
+def _fun_convert_sd(base_sd, scale_sd, convrot_sd):
+    """ComfyUI 命名 → diffusers 结构（与官方转换函数同口径，但只覆盖控制网
+    实际出现的键子集）。scale/convrot 平行变形（QKV 拆分 / FF 两半交换）。
+
+    返回 (base_sd, scale_sd, convrot_sd) 已改名到 diffusers 目标。"""
+    import torch
+
+    RENAME = (
+        (".attn.q_norm.", ".attn.norm_q."),
+        (".attn.k_norm.", ".attn.norm_k."),
+        (".attn.out_proj.", ".attn.to_out.0."),
+        (".mlp.fc1.", ".ff.net.0.proj."),
+        (".mlp.fc2.", ".ff.net.2."),
+    )
+
+    def _rename(k):
+        nk = k
+        for old, new in RENAME:
+            nk = nk.replace(old, new)
+        return nk
+
+    base = {}
+    for k, t in base_sd.items():
+        nk = _rename(k)
+        if nk.endswith(".attn.qkv_proj.weight"):
+            q, kk, v = t.chunk(3, dim=0)
+            base[nk.replace(".attn.qkv_proj.weight", ".attn.to_q.weight")] = q.contiguous()
+            base[nk.replace(".attn.qkv_proj.weight", ".attn.to_k.weight")] = kk.contiguous()
+            base[nk.replace(".attn.qkv_proj.weight", ".attn.to_v.weight")] = v.contiguous()
+        elif nk.endswith(".ff.net.0.proj.weight"):
+            gate, value = t.chunk(2, dim=0)
+            base[nk] = torch.cat([value, gate], dim=0).contiguous()
+        else:
+            base[nk] = t
+    scales = {}
+    for k, s in scale_sd.items():
+        nk = _rename(k)
+        if nk.endswith(".attn.qkv_proj.weight"):
+            q, kk, v = s.chunk(3, dim=0)
+            pre = nk.replace(".attn.qkv_proj.weight", "")
+            scales[f"{pre}.attn.to_q.weight"] = q.contiguous()
+            scales[f"{pre}.attn.to_k.weight"] = kk.contiguous()
+            scales[f"{pre}.attn.to_v.weight"] = v.contiguous()
+        elif nk.endswith(".ff.net.0.proj.weight"):
+            gate, value = s.chunk(2, dim=0)
+            scales[nk] = torch.cat([value, gate], dim=0).contiguous()
+        else:
+            scales[nk] = s
+    convrot = {}
+    for k, g in convrot_sd.items():
+        nk = _rename(k)
+        if nk.endswith(".attn.qkv_proj.weight"):
+            pre = nk.replace(".attn.qkv_proj.weight", "")
+            for sub in ("to_q", "to_k", "to_v"):
+                convrot[f"{pre}.attn.{sub}.weight"] = g
+        else:
+            convrot[nk] = g
+    return base, scales, convrot
+
+
+def _build_fun_controlnet(path):
+    """pruned int8 convrot Fun ControlNet 权重 → _FunControlNet（int8 常驻）。
+
+    读 metadata 定 injection_layers（control_blocks_places）与 curve 形态
+    （adaln_proj.linear.weight 输入维：8=curve / 2688=full），再按
+    ComfyUI→diffusers 映射物化。返回 (model, {"curve": bool,
+    "injection_layers": [...], "post_norm": bool})。"""
+    import json as _json
+    import struct
+
+    t0 = time.time()
+    with open(path, "rb") as f:
+        n = struct.unpack("<Q", f.read(8))[0]
+        header = _json.loads(f.read(n))
+    meta = header.get("__metadata__") or {}
+    places = meta.get("control_blocks_places")
+    injection_layers = ([int(x) for x in _json.loads(places)]
+                        if places else [0, 10, 20, 30, 40])
+    post_norm = str(meta.get("inpaint_masked_pixel_mode", "")) == "post_norm"
+
+    base, scales, convrot = _split_quant_sd(path)
+    adaln_w = base.get("control_blocks.0.adaln_proj.linear.weight")
+    curve = bool(adaln_w is not None and adaln_w.shape[-1] == 8) or \
+        meta.get("minimax_h3_fun_controlnet") == "adaln_basis"
+    base, scales, convrot = _fun_convert_sd(base, scales, convrot)
+
+    model = _FunControlNet(injection_layers, use_curves=curve)
+    if curve:
+        _enable_adaln_curves_fun(model)
+    n_q, missing = _materialize_mixed(model, base, scales, "fun_controlnet",
+                                      convrot_sd=convrot)
+    del base, scales, convrot
+    if missing:
+        raise ValueError(f"fun controlnet 缺权重 {len(missing)} 项：{missing[:6]}")
+    model.eval()
+    info = {"curve": curve, "injection_layers": injection_layers,
+            "post_norm": post_norm}
+    print(f"[minimax-h3] fun controlnet ready（int8 {n_q} 层 / "
+          f"{len(injection_layers)} 块 / curve={curve}） {time.time()-t0:.1f}s",
+          flush=True)
+    return model, info
+
+
+class _FunControlPatch:
+    """控制网运行时载体：transformer wrapper（包装 forward，注入到 injection
+    层）。参考 ComfyUI MiniMaxH3FunControlPatch（patches_replace["dit"]
+    [("double_block", i)]），diffusers 侧用同名机制 patch
+    transformer.transformer_blocks[i].forward。
+
+    init_stream 复刻 ComfyUI：patchify 控制 latent（196 维）→ control_proj_in
+    替换打包序列视频行（**保留视频行本体内容**，音频/文本行透传）→
+    before_proj(c) + pristine h 残差相加。step：控制块 forward → after_proj 残差。"""
+
+    def __init__(self, model, info, strength=1.0):
+        self.model = model
+        self.info = info
+        self.strength = float(strength)
+        self.layers = list(info["injection_layers"])
+        self.curve = bool(info["curve"])
+        self.control_rows = None      # (S, hidden) bf16 控制流
+        self.pristine_rows = None     # 层 0 入口 stash
+        self.pristine_out = None      # pristine h_after_block0
+        self.control_rows_out = None  # pristine 控制流 after block0
+        self.control_latent_rows = None  # (target_rows,196) fp32 CPU
+        self.target_video_rows = None    # 目标视频行数
+        self.audio_rows = None           # 音频行数
+        self.video_start_pos = None      # packed 序列里目标视频起始行号
+        self.device = None
+        self.dtype = None
+        self._installed = False
+        self._saved_forwards = {}
+        self._saved_loop_step = None
+
+    # ---- ComfyUI prepare_control_latent 的精简复刻（仅控制视频路径，无
+    # mask/source——inpaint 控制是后续阶段，v1 不实现）----
+    def prepare_control(self, control_video, pipe, canvas_h, canvas_w,
+                        num_target_video_rows, num_audio_rows):
+        """灰度控制视频 → patchified 196 维控制流（fp32 CPU）。
+
+        control_video：对象 dict（frames list[PIL] 或 path）。与生成参数
+        对齐：帧数 → latent 帧 → 目标视频行数（17n+5 → video_latent_num_frames
+        → ×rows_per_frame），尺寸 → 生成画布。"""
+        import numpy as np
+        import torch
+        from diffusers.modular_pipelines.minimax_h3.before_denoise import (
+            patchify_video_latents)
+
+        vdata = control_video
+        if isinstance(vdata, dict) and vdata.get("frames"):
+            frames = list(vdata["frames"])
+        elif isinstance(vdata, dict) and vdata.get("path"):
+            frames = _decode_video_reference(vdata["path"])["frames"]
+        else:
+            raise ValueError("minimax.h3: control_video 对象无 frames/path"
+                             "（须为 load-video / video-depth 输出）")
+        if not frames:
+            raise ValueError("minimax.h3: control_video 无有效帧")
+
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        # 控制画布 = 生成画布（_resize_cover：letterbox-crop 到精确宽高比再缩放）
+        frames = [_resize_cover(f, canvas_w, canvas_h) for f in frames]
+        vae = pipe.vae
+        pixels = torch.from_numpy(
+            np.stack([np.asarray(f) for f in frames])
+        ).permute(3, 0, 1, 2).unsqueeze(0).to(device)
+        pixel_mean = torch.tensor(
+            pipe.pixel_mean, device=device, dtype=torch.bfloat16
+        ).view(1, -1, 1, 1, 1)
+        pixel_std = torch.tensor(
+            pipe.pixel_std, device=device, dtype=torch.bfloat16
+        ).view(1, -1, 1, 1, 1)
+        pixels_f = (pixels.to(torch.bfloat16).div(255.0) - pixel_mean) / pixel_std
+        del pixels, frames
+        with torch.no_grad():
+            posterior = vae.encode(pixels_f, return_dict=False)[0]
+            latents = posterior.sample(
+                generator=torch.Generator().manual_seed(42))
+        del pixels_f, posterior
+        lm = torch.as_tensor(
+            vae.config.latents_mean, dtype=torch.float32, device="cpu"
+        ).view(1, -1, 1, 1, 1)
+        ls = torch.as_tensor(
+            vae.config.latents_std, dtype=torch.float32, device="cpu"
+        ).view(1, -1, 1, 1, 1)
+        latents = latents.to(torch.float16).float().cpu()
+        latents = ((latents - lm) / ls).to(device=device, dtype=torch.float32)
+        del lm, ls
+        patch = tuple(getattr(pipe, "patch_size", (1, 2, 2)))
+        rows = patchify_video_latents(latents, patch)  # (target_rows, 24*4)
+        del latents
+        if rows.shape[0] != num_target_video_rows:
+            raise ValueError(
+                f"minimax.h3: 控制视频 latent 行数 {rows.shape[0]} != "
+                f"目标视频行数 {num_target_video_rows}（帧数/分辨率未对齐——"
+                f"须与生成参数 17n+5 帧、相同画布一致）")
+        # 补到 196 通道（49×4）：ComfyUI pad_to_patch_size 语义（掩码/源通道
+        # 零填充），本实现只有控制通道（24），其余 25 通道补零
+        patch_dim = 49 * patch[0] * patch[1] * patch[2]
+        if rows.shape[1] < patch_dim:
+            rows = torch.nn.functional.pad(
+                rows, (0, patch_dim - rows.shape[1]))
+        elif rows.shape[1] > patch_dim:
+            raise ValueError(
+                f"minimax.h3: 控制流列数 {rows.shape[1]} > {patch_dim}"
+                f"（模型只支持 49 通道）")
+        self.control_latent_rows = rows  # fp32 CPU
+        self.target_video_rows = int(num_target_video_rows)
+        self.audio_rows = int(num_audio_rows)
+        self.video_start_pos = None  # install() 时按打包序列推
+        print(f"[minimax-h3] fun control latent rows={rows.shape[0]} "
+              f"patch_dim={rows.shape[1]}", flush=True)
+        return self
+
+    # ---- ComfyUI init_stream：c = before_proj(proj(rows)) 替换视频行 + h 残差 ----
+    def init_stream(self, h):
+        """h：(1,S,hidden) bf16 打包序列（block0 入口）。返回 (c_init, h_after)。
+
+        rows：zero( S×196 )，控制行写目标视频行位置；proj_in 替换
+        （ComfyUI c[img_pos]=proj(rows)：img_pos = 全部视频行含条件/参考——
+        diffusers 侧目标视频行 = 打包序列尾部 num_target_video_rows 行，
+        音频行紧随其后在 ref2va 中靠后？布局里目标视频在最后一段，
+        audio 在 video 前（build_packed_sequence：audio_start<video_start））。
+        条件/参考视频行零控制（rows=0 → proj(0)=bias 会改条件行，与
+        ComfyUI 写整个 img_pos 一致吗？——ComfyUI 的 img_pos 是全部视频行
+        （含条件/参考），rows 只有 img_update=True 的行写控制值（条件/参考行
+        img_update=False → rows=0），c 里这些行 = proj(0)=bias 值，不是 0。
+        这与"条件行不受影响"语义冲突吗？—— ComfyUI 设计：控制只注入生成区
+        （后续 skip 只加目标行；init_stream 的 c 流经过控制块后输出 skip
+        只作用于目标行）。proj(0)=bias 在条件行会轻微污染 c 流，但 skip 不
+        加它们。为对齐 ComfyUI 语义，img_pos 用全部视频行（含条件/参考），
+        img_update 只在目标行。"""
+        import torch
+
+        device = h.device
+        rows = torch.zeros(h.shape[1], self.control_latent_rows.shape[1],
+                           dtype=torch.float32, device=device)
+        vid_pos = self._video_positions  # install 时缓存
+        upd = self._video_update_mask     # 目标行 bool mask
+        rows[vid_pos] = torch.where(
+            upd.unsqueeze(-1), self.control_latent_rows.to(device),
+            torch.zeros_like(self.control_latent_rows).to(device))
+        # 注：rows[vid_pos] 里 upd=False（条件/参考行）写 0；upd=True（目标行）
+        # 写控制值——对齐 ComfyUI rows[img_update]=target_rows 语义
+        proj_rows = self.model.control_proj_in(rows).to(h.dtype)
+        c = h.clone()
+        c[:, vid_pos, :] = proj_rows[vid_pos]
+        c = self.model.control_blocks[0].before_proj(c)
+        return c + h  # before_proj(c).add_(h)
+
+    def install(self, transformer):
+        """在 transformer 的 injection 层 forward 外包注入；保存原 forward
+        以便 restore。transformer 是 MiniMaxH3Transformer3DModel。"""
+        tr = transformer
+        self._tr = tr
+        self._saved_forwards = {}
+        for i in self.layers:
+            blk = tr.transformer_blocks[i]
+            self._saved_forwards[i] = blk.forward
+            blk.forward = self._make_wrapped_forward(i)
+        self._installed = True
+        return self
+
+    def restore(self):
+        if getattr(self, "_installed", False) and getattr(self, "_tr", None) is not None:
+            for i, orig in self._saved_forwards.items():
+                self._tr.transformer_blocks[i].forward = orig
+            self._installed = False
+        # 资源释放
+        self.control_rows = None
+        self.pristine_rows = None
+        self.pristine_out = None
+        self.control_rows_out = None
+        self.control_latent_rows = None
+        import gc
+        gc.collect()
+        try:
+            import torch
+            torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+    def _make_wrapped_forward(self, block_idx):
+        patch = self
+
+        def wrapped(hidden_states, temb, adaln_indices, rotary_emb,
+                    attention_mask=None):
+            orig = patch._saved_forwards[block_idx]
+            if block_idx == patch.layers[0]:
+                # 层 0：stash pristine 入口 + 原始输出；控制流走 init_stream
+                patch.pristine_rows = hidden_states.clone()
+                pristine_out = orig(hidden_states, temb, adaln_indices,
+                                    rotary_emb, attention_mask)
+                patch.pristine_out = pristine_out
+                c = patch.init_stream(hidden_states)
+                c = orig(c, temb, adaln_indices, rotary_emb, attention_mask)
+                patch.control_rows = c
+                # skip = after_proj(c)；只加目标视频行（音频行置零对齐 ComfyUI）
+                skip = patch.model.control_blocks[0].after_proj(c)
+                skip = patch._zero_audio_rows(skip)
+                return pristine_out + patch.strength * skip
+            # 后续注入层：pristine 正常走；控制流续一块并注入
+            out = orig(hidden_states, temb, adaln_indices, rotary_emb,
+                       attention_mask)
+            idx = patch.layers.index(block_idx)
+            c = orig(patch.control_rows, temb, adaln_indices, rotary_emb,
+                     attention_mask)
+            patch.control_rows = c
+            skip = patch.model.control_blocks[idx].after_proj(c)
+            skip = patch._zero_audio_rows(skip)
+            return out + patch.strength * skip
+
+        return wrapped
+
+    def _zero_audio_rows(self, skip):
+        """音频行 skip 置零（ComfyUI skip[audio_pos]=0 复刻）——只控制视频结构，
+        不动音轨。packed 序列里音频行 = 全部音频行位置（ref2va 含参考音频）。"""
+        skip = skip.clone()
+        aud = getattr(self, "_audio_positions", None)
+        if aud is not None and len(aud):
+            skip[:, aud, :] = 0
+        return skip
 
 def _enable_adaln_curves(model, grid=1025, curve_dim=8):
     """Comfy-Org pruned（adaln curves）checkpoint 结构适配（2026-11-24，
@@ -3248,6 +3684,158 @@ class _InpaintHook:
         self._cls.loop_step = self._orig
 
 
+class _FunControlHook:
+    """Fun ControlNet 注入：包装 MiniMaxH3DenoiseLoopWrapper.loop_step。
+
+    机制（对齐 ComfyUI MiniMaxH3FunControlPatch）：
+    ① 每个采样步在原始 loop_step 外层加注入开关：sigma ∈ [end,start]
+       时激活，外则跳过（映射 start/end_percent → ComfyUI sigma 语义
+       = H3 的 1-timestep）；
+    ② 激活时 pristine transformer forward（原 loop_step 的 denoiser 原样走）
+       + 控制流按 injection_layers 逐层注入 skip（after_proj(c)×strength，
+       音频行置零）；非激活时 pristine 原样，不跑控制网。
+    
+    激活窗的 sigma 来自 block_state.timesteps[i]（H3 的视频 sigma 序列，
+    t ∈ [0,1]，timestep = 1 - sigma），与 ComfyUI percent_to_sigma(
+    shift=12.0) 同口径：σ_t = 12(1-t)/(12(1-t)+t)。
+    
+    非激活步：只跑 pristine（不占用控制网显存），等效无控制。"""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.patch = None
+
+    def install(self, pipe):
+        from diffusers.modular_pipelines.minimax_h3.denoise import (
+            MiniMaxH3DenoiseLoopWrapper)
+
+        ctx = self.ctx
+        patch = ctx["_patch"]
+        self.patch = patch
+        tr = getattr(pipe, "transformer_ref", None)
+        if tr is None:
+            tr = pipe.transformer
+        patch._tr = tr
+        # 预计算布局位置（packed 序列：文本 + 条件/参考视频 + 目标音频 + 目标视频）
+        ctx["_layout"] = None
+        patch._audio_positions = None
+        patch._video_positions = None
+        patch._video_update_mask = None
+        self._cls = MiniMaxH3DenoiseLoopWrapper
+        self._orig = self._cls.loop_step
+        hook = self
+
+        def patched(loop_self, components, block_state, i, t):
+            patch = hook.patch
+            ctx = hook.ctx
+            # 延迟初始化：首个激活步编码控制 latent（此时画布/行数已定）
+            if ctx["_layout"] is None:
+                hook._init_layout(components, block_state, i, t)
+
+            sigma = float(hook._sigma_of(block_state, i))
+            start = hook._sigma_of(block_state, ctx["start"], is_percent=True)
+            end = hook._sigma_of(block_state, ctx["end"], is_percent=True)
+            active = end <= sigma <= start
+
+            if not active:
+                # 非激活：pristine 原样（不注入、不跑控制网）
+                return hook._orig(loop_self, components, block_state, i=i, t=t)
+
+            # 激活步：install transformer patch + 原 loop_step 走 pristine
+            tr = patch._tr
+            if not getattr(patch, "_installed", False):
+                patch._video_positions, patch._video_update_mask, \
+                    patch._audio_positions = hook._packed_positions(block_state)
+                patch.install(tr)
+            try:
+                out = hook._orig(loop_self, components, block_state, i=i, t=t)
+            finally:
+                # 每步都卸载：forward 方法替换是原地副作用，残留会在
+                # 下一步非激活时仍然触发（乃至污染后续 gen）——用完即还原
+                patch.restore()
+            return out
+
+        hook._orig = self._orig
+        self._cls.loop_step = patched
+        return self
+
+    def _packed_positions(self, block_state):
+        """从 packed 序列结构推 (video_positions, update_mask, audio_positions)。
+
+        build_packed_sequence 返回 num_condition_video_rows（条件行数），
+        目标视频 = 打包序列尾部 num_target_video_rows 行；音频行 =
+        sequence_length - num_target_video_rows - num_condition_video_rows
+        - num_text_tokens 的区间（ref2va 含参考音频，fl2va 只有目标音频）。
+        update_mask = 目标视频行（True）。"""
+        import torch
+
+        ctx = self.ctx
+        dif = getattr(block_state, "denoiser_input_fields", {}) or {}
+        video_indices = dif.get("video_indices")
+        audio_indices = dif.get("audio_indices")
+        n_cond = int(getattr(block_state, "num_condition_video_rows", 0) or 0)
+        target_rows = self.ctx["_target_video_rows"]
+        if video_indices is not None:
+            video_positions = video_indices.cpu()
+            update = torch.zeros(video_positions.shape[0], dtype=torch.bool)
+            update[n_cond:n_cond + target_rows] = True
+        else:
+            # 兜底：fl2va 打包 [text | cond video | target audio | target video]
+            text_len = int(getattr(block_state, "num_text_tokens", 0) or 0)
+            n_audio = int(getattr(block_state, "num_audio_latents", 0) or 0) * 2
+            video_positions = torch.arange(
+                text_len + n_cond + n_audio,
+                text_len + n_cond + n_audio + target_rows)
+            update = torch.ones(video_positions.shape[0], dtype=torch.bool)
+        audio_positions = (audio_indices.cpu()
+                           if audio_indices is not None else None)
+        return video_positions, update, audio_positions
+
+    def _init_layout(self, components, block_state, i, t):
+        """首步初始化：编码控制 latent → 行数对齐 → patch.prepare_control。"""
+        import torch
+        from diffusers.modular_pipelines.minimax_h3.modular_pipeline import (
+            video_latent_num_frames)
+
+        ctx = self.ctx
+        pipe = ctx["pipe"]
+        canvas_h = int(getattr(block_state, "height", 0) or 0)
+        canvas_w = int(getattr(block_state, "width", 0) or 0)
+        if canvas_h <= 0 or canvas_w <= 0:
+            raise ValueError("minimax.h3: fun control 未拿到生成画布"
+                             "（height/width 未显式给定时由 layout 填）")
+        rows_per_frame = (canvas_h // 16 // 2) * (canvas_w // 16 // 2)
+        latent_frames = video_latent_num_frames(
+            int(block_state.num_frames), 17, 5)
+        target_rows = latent_frames * rows_per_frame
+        ctx["_target_video_rows"] = target_rows
+        patch = ctx["_patch"]
+        patch.prepare_control(
+            ctx["control_video"], pipe, canvas_h, canvas_w,
+            num_target_video_rows=target_rows,
+            num_audio_rows=int(getattr(block_state, "num_audio_latents", 0)
+                               or 0) * 2)
+        ctx["_layout"] = True
+
+    def _sigma_of(self, block_state, value, is_percent=False):
+        """percent → sigma（ComfyUI ModelSamplingFlow percent_to_sigma，
+        shift=12）：σ = 12(1-p)/(12(1-p)+p)。timesteps 序列的 sigma = 1-t。"""
+        if is_percent:
+            p = float(value)
+            if p <= 0.0:
+                return 1.0
+            if p >= 1.0:
+                return 0.0
+            return 12.0 * (1.0 - p) / (12.0 * (1.0 - p) + p)
+        # timestep（H3 的 t ∈ [0,1]）→ sigma = 1 - t
+        return 1.0 - float(value)
+
+    def restore(self):
+        self._cls.loop_step = self._orig
+        if self.patch is not None:
+            self.patch.restore()
+
+
 def _install_ancestral_step(pipe, eta, s_noise=1.0):
     """把 pipe.scheduler.step 换成 ancestral（ComfyUI er_sde 语义）版本。
 
@@ -4068,7 +4656,9 @@ def register(registry):
                      guide_video=None, guide_frame_idx=0,
                      inpaint_mode="mix", img2img_audio=1,
                      inpaint_latent=None, ref_short_edge=0,
-                     img2img_upscale=0.0, img2img_upscale_tier=2):
+                     img2img_upscale=0.0, img2img_upscale_tier=2,
+                     control_video=None, fun_control=None,
+                     fun_strength=1.0, fun_start=0.0, fun_end=1.0):
         """采样公共体（gen/sample 共享）：ref 校验 → inpaint 准备 → 帧数对齐
         → pipe 执行（er_sde / inpaint hook）→ 返回 (out, seed, aligned)。"""
         import random
@@ -4203,6 +4793,36 @@ def register(registry):
             if _dev.type == "cuda":
                 torch.cuda.empty_cache()
 
+        # ── Fun ControlNet（深度/结构控制，v1 纯控制视频路径）──
+        # 与 inpaint 互斥（控制分支的 mask/source 拼接是 inpaint 专用，
+        # v1 只实现纯控制视频——inpaint 与控制叠加是后续阶段）；与
+        # guide_video 同理。画布必须与控制视频一致（prepare 时校验行数）。
+        fun_ctx = None
+        if fun_control is not None:
+            if control_video is None:
+                raise ValueError(
+                    f"{op_name}: fun_control 需配合 control_video 接线")
+            if inpaint_ctx is not None or guide_video is not None:
+                raise ValueError(
+                    f"{op_name}: fun_control 与 inpaint/guide 暂不支持叠加（v1）")
+            if float(fun_strength) <= 0:
+                print(f"[minimax-h3] fun_strength={fun_strength} 跳过控制网", flush=True)
+            else:
+                torch.set_default_device("cpu")
+                info = fun_control.get("info", {})
+                _fc_patch = _FunControlPatch(
+                    fun_control["model"], info,
+                    strength=float(fun_strength))
+                fun_ctx = {
+                    "control_video": control_video,
+                    "fun_control": fun_control,
+                    "strength": float(fun_strength),
+                    "start": float(fun_start),
+                    "end": float(fun_end),
+                    "pipe": pipe,
+                    "_patch": _fc_patch,
+                }
+
         seed = seed if seed >= 0 else random.randint(0, 2**32 - 1)
         gen = torch.Generator(device="cpu").manual_seed(seed)
 
@@ -4291,6 +4911,12 @@ def register(registry):
                     out = pipe(output=out_keys, **kwargs)
                 finally:
                     hook.restore()
+            elif fun_ctx is not None:
+                fhook = _FunControlHook(fun_ctx).install(pipe)
+                try:
+                    out = pipe(output=out_keys, **kwargs)
+                finally:
+                    fhook.restore()
             else:
                 out = pipe(output=out_keys, **kwargs)
         except Exception:
@@ -4393,6 +5019,75 @@ def register(registry):
         return {"transformer": _register(
             key, {"model": m, "is_ref": "ref2va" in transformer},
             est, "MiniMaxH3Transformer3DModel", offload_mode=offload)}
+
+    @registry.register(
+        "minimax.h3.fun_control_load",
+        inputs={"controlnet": "STRING", "dtype": "STRING",
+                "offload": "STRING"},
+        outputs={"fun_control": "CONTROL_NET"},
+        description="H3 Fun ControlNet-Union 加载（pruned int8 convrot，"
+                    "curve-form，与 pruned 底座同族）。支持 Depth/Canny/Pose/"
+                    "HED/MLSD/Scribble/Layout/Gray 共 8 种控制视频；2.0 版控制"
+                    "注入层从 5 层翻倍到 10 层（[0,5,10,...,45]），空间贴合度"
+                    "优于 1.0。offload=sequential 逐层 offload（~4.2GB int8 "
+                    "常驻 CPU，注入层逐块上卡）。")
+    def _op_fun_control_load(
+            controlnet="minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot.safetensors",
+            dtype="bf16", offload="sequential"):
+        import torch
+
+        key = f"minimax-h3:fun:{controlnet}|{dtype}|{offload}"
+        models = _models()
+        if key in models._pipes:
+            return {"fun_control": models.get(key)}
+        path = _require_file(
+            os.path.join(H3_DIR, "model_patches", controlnet), "fun controlnet")
+        t0 = time.time()
+        m, info = _build_fun_controlnet(path)
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        m = _arm_offload(m, device, offload, "fun_controlnet")
+        est = _sz_path(path)
+        print(f"[minimax-h3] fun controlnet ready（{len(info['injection_layers'])}"
+              f" 层注入，curve={info['curve']}） {time.time()-t0:.1f}s", flush=True)
+        return {"fun_control": _register(
+            key, {"model": m, "info": info}, est, "MiniMaxH3FunControlNet",
+            offload_mode=offload)}
+
+    @registry.register(
+        "minimax.h3.fun_control_apply",
+        inputs={"model": "MODEL", "fun_control": "CONTROL_NET",
+                "control_video": "VIDEO", "strength": "FLOAT",
+                "start_percent": "FLOAT", "end_percent": "FLOAT"},
+        outputs={"model": "MODEL"},
+        description="H3 Fun ControlNet 应用：把控制网绑定到 MODEL（零拷贝——"
+                    "model 是 pipe 句柄，patch 在 gen 执行时按 sigma 窗激活）。"
+                    "strength=1.0 满强度；start/end_percent 是 sigma 窗口"
+                    "（ComfyUI 语义：控制只在 σ∈[end,start] 步注入，深度视频"
+                    "纹理被压制时调低 end 让控制在中后期退出）。control_video"
+                    "必须与生成帧数/画布严格一致（17n+5 帧、同 H×W）。")
+    def _op_fun_control_apply(model, fun_control, control_video,
+                              strength=1.0, start_percent=0.0,
+                              end_percent=1.0):
+        if float(strength) <= 0:
+            return {"model": model}
+        info = fun_control.get("info", {})
+        if not info:
+            raise ValueError(
+                "minimax.h3.fun_control_apply: fun_control 缺 info"
+                "（须来自 minimax.h3.fun_control_load）")
+        # 绑定是惰性的：pipe 对象不变，把绑定信息挂到 pipe 属性上，
+        # gen/sample 读取它时现编 patch（避免在 apply 时重复编码控制视频——
+        # gen 会再编码一次。这里只校验格式，实际编码延后到采样首步）。
+        bind = {"fun_control": fun_control,
+                "control_video": control_video,
+                "strength": float(strength),
+                "start_percent": float(start_percent),
+                "end_percent": float(end_percent)}
+        model._h3_fun_bind = bind
+        print(f"[minimax-h3] fun control 已绑定（strength={strength} "
+              f"sigma=[{end_percent},{start_percent}] layers={info['injection_layers']}）",
+              flush=True)
+        return {"model": model}
 
     @registry.register(
         "minimax.h3.te_load",
@@ -4703,6 +5398,7 @@ def register(registry):
                 "inpaint_mode": "STRING", "img2img_audio": "INT",
                 "inpaint_latent": "LATENT",
                 "img2img_upscale": "FLOAT", "img2img_upscale_tier": "INT",
+                "control_video": "VIDEO",
                 "num_frames": "INT", "seed": "INT", "steps": "INT",
                 "height": "INT", "width": "INT",
                 "sampler": "STRING", "eta": "FLOAT",
@@ -4737,8 +5433,21 @@ def register(registry):
                    inpaint_mode="mix", img2img_audio=1,
                    inpaint_latent=None, ref_short_edge=0,
                    img2img_upscale=0.0, img2img_upscale_tier=2,
-                   sampler="euler", eta=1.0):
+                   sampler="euler", eta=1.0, control_video=None):
         pipe = model
+        # Fun ControlNet 绑定（fun_control_apply 挂的 pipe 属性）
+        _fun_bind = getattr(pipe, "_h3_fun_bind", None)
+        _fun_control = None
+        _fun_strength = 1.0
+        _fun_start = 0.0
+        _fun_end = 1.0
+        if _fun_bind is not None:
+            _fun_control = _fun_bind["fun_control"]
+            _fun_strength = _fun_bind["strength"]
+            _fun_start = _fun_bind["start_percent"]
+            _fun_end = _fun_bind["end_percent"]
+            if control_video is None:
+                control_video = _fun_bind["control_video"]
         prompt, restore = _cond_apply(pipe, cond, references, image,
                                       last_image, height, width,
                                       op_name="minimax.h3.sample")
@@ -4763,7 +5472,11 @@ def register(registry):
                     inpaint_latent=inpaint_latent,
                     ref_short_edge=ref_short_edge,
                     img2img_upscale=img2img_upscale,
-                    img2img_upscale_tier=img2img_upscale_tier)
+                    img2img_upscale_tier=img2img_upscale_tier,
+                    control_video=control_video,
+                    fun_control=_fun_control,
+                    fun_strength=_fun_strength,
+                    fun_start=_fun_start, fun_end=_fun_end)
         finally:
             restore()
 

@@ -1,0 +1,103 @@
+{
+  "name": "minimax-h3-fun-control-load",
+  "displayName": "H3 Fun ControlNet 加载",
+  "description": "MiniMax-H3 Fun ControlNet-Union 组件加载（pruned int8 convrot curve-form，~4.2GB）。支持 Depth/Canny/Pose/HED/MLSD/Scribble/Layout/Gray 共 8 种控制视频；2.0 注入层 10 层（[0,5,...,45]）贴合度优于 1.0。offload=sequential 逐层上卡。输出 CONTROL_NET → fun-control-apply",
+  "category": "video",
+  "language": "python",
+  "entry": "main.py",
+  "executor": {
+    "supportedTypes": [
+      "local",
+      "docker"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": false,
+      "description": "推理服务地址"
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "Studio 宿主机侧可达地址（可空）"
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "服务令牌"
+    },
+    {
+      "name": "controlnet",
+      "type": "string",
+      "default": "minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot.safetensors",
+      "description": "控制网权重文件名（H3_DIR/model_patches/ 下）。2.0 是 10 层注入推荐；1.0 是 5 层（minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors）。curve-form pruned int8 convrot 与 pruned 底座配对"
+    },
+    {
+      "name": "dtype",
+      "type": "string",
+      "default": "bf16",
+      "description": "推理精度（bf16 推荐）"
+    },
+    {
+      "name": "offload",
+      "type": "string",
+      "default": "sequential",
+      "description": "sequential=逐层 offload（省显存，权重常驻 CPU）"
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "required": false,
+      "default": 3600,
+      "description": "任务超时（秒）"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "required": false,
+      "default": 5,
+      "description": "轮询间隔（秒）"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "fun_control",
+      "type": "string",
+      "description": "CONTROL_NET 对象 ID → 接 minimax-h3-fun-control-apply 的 fun_control"
+    }
+  ],
+  "files": [
+    "main.py",
+    "server_op.py",
+    "flowx_client.py",
+    "ui/node-widget.js",
+    "ui/widget-def.js"
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 380,
+    "height": 460,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 3700,
+  "version": "1.0.0",
+  "author": "flowx-team",
+  "icon": "🧠",
+  "tags": [
+    "minimax",
+    "h3",
+    "controlnet",
+    "depth",
+    "video"
+  ],
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2"
+}

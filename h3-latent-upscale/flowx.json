@@ -126,5 +126,9 @@
   "files": [
     "flowx_client.py",
     "server_op.py"
-  ]
+  ],
+  "executor": {
+    "bundled": true
+  },
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2"
 }

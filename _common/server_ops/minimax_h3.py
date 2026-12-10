@@ -65,7 +65,7 @@ Comfy-Org 发布时已固定，ComfyUI 原生即此路径）；
 同 seed 逐字节一致验证，只能用 PSNR + 人眼 + 锐度/闪烁对比。
 """
 
-OP_VERSION = "cc1c166bfd97"
+OP_VERSION = "2145e93f16c8"
 OP_FAMILY = "minimax_h3"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -385,9 +385,22 @@ class _FunControlBlock(nn.Module):
         self.after_proj = nn.Linear(hidden, hidden, bias=True)
         self._uses_curves = bool(use_curves)
 
-    def forward(self, hidden_states, temb, adaln_indices, rotary_emb):
+    def forward(self, hidden_states, temb, adaln_indices, rotary_emb,
+                main_input=None):
+        """VideoX-Fun 机制：块0（first_block）先 `c = before_proj(c) + main_input`
+        （控制流与主流残差连接），再走 base 块。后续块直接走 base 块。"""
+        if main_input is not None and self.first_block:
+            hidden_states = self.before_proj(hidden_states) + main_input
+        # adaln_proj 权重 fp32（VideoX-Fun adaln_dtype=torch.float32），
+        # temb 转 fp32 对齐（底座 time_embedder curve 模式产出 fp32 8 维）。
+        temb = temb.to(self.adaln_proj.linear.weight.dtype)
         shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = \
             self.adaln_proj(temb)
+        # adaln 输出 fp32（linear fp32），但 hidden_states 是 bf16——adaln 调制
+        # 参数转 bf16 对齐，避免 norm(adaln(fp32))×bf16 混合后进 attn 冲突。
+        shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = [
+            t.to(hidden_states.dtype) for t in
+            (shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp)]
         residual = hidden_states
         norm_hidden_states = self.norm1(hidden_states)
         norm_hidden_states = norm_hidden_states * (
@@ -417,8 +430,10 @@ def _enable_adaln_curves_fun(fun_model, grid=1025, curve_dim=8):
     for blk in fun_model.control_blocks:
         mod = blk.adaln_proj
         lin = mod.linear
+        # AdaLN 保持 fp32（VideoX-Fun adaln_dtype=torch.float32）：temb 是
+        # fp32，linear 权重转 fp32 避免 mat1(fp32)/mat2(bf16) dtype 冲突。
         mod.linear = nn.Linear(curve_dim, lin.out_features,
-                               bias=lin.bias is not None)
+                               bias=lin.bias is not None, dtype=torch.float32)
 
         def _fwd(self, temb):
             out = self.linear(temb.to(self.linear.weight.dtype))
@@ -550,6 +565,22 @@ def _build_fun_controlnet(path):
     del base, scales, convrot
     if missing:
         raise ValueError(f"fun controlnet 缺权重 {len(missing)} 项：{missing[:6]}")
+    # dtype 统一（VideoX-Fun：控制块 bf16，control_proj_in fp32）。物化后各层
+    # dtype 混杂（权重文件 dtype 决定），不统一会在块 forward 里 mat1(fp32)/
+    # mat2(bf16) 冲突（exec 2339/2340 实证）。⚠️ 不能 model.to(bf16)——会破坏
+    # int8 量化层（_Int8DequantLinear）。只转非量化的 bf16 层（norm/adaln/
+    # before_proj/after_proj），int8 量化层保持原样。
+    for mod in model.modules():
+        if isinstance(mod, _Int8DequantLinear):
+            continue  # int8 量化层不动
+        if isinstance(mod, (nn.RMSNorm, nn.LayerNorm)):
+            mod.to(torch.bfloat16)
+    for cb in model.control_blocks:
+        if cb.before_proj is not None:
+            cb.before_proj.to(torch.bfloat16)
+        cb.after_proj.to(torch.bfloat16)
+        cb.adaln_proj.linear.to(torch.float32)  # adaln 保持 fp32
+    model.control_proj_in.to(torch.float32)
     model.eval()
     # 控制网上卡：int8 常驻 4.2GB + bf16 层，激活期全在 cuda（采样期
     # hidden_states 在 cuda:0；CPU 常驻会撞 "cuda:0 and cpu"）。
@@ -626,6 +657,9 @@ class _FunControlPatch:
         pixels = torch.from_numpy(
             np.stack([np.asarray(f) for f in frames])
         ).permute(3, 0, 1, 2).unsqueeze(0).to(device)
+        # VideoX-Fun encode_control_video 语义：像素 [0,1] + 目标视频同款
+        # pixel_mean/std 归一化 + latent (x-mean)/std 归一化 + mode() 确定性
+        # （不是 sample()——随机采样会引入噪声产生网格伪影）。
         pixel_mean = torch.tensor(
             pipe.pixel_mean, device=device, dtype=torch.bfloat16
         ).view(1, -1, 1, 1, 1)
@@ -635,18 +669,16 @@ class _FunControlPatch:
         pixels_f = (pixels.to(torch.bfloat16).div(255.0) - pixel_mean) / pixel_std
         del pixels, frames
         with torch.no_grad():
-            posterior = vae.encode(pixels_f, return_dict=False)[0]
-            latents = posterior.sample(
-                generator=torch.Generator().manual_seed(42))
-        del pixels_f, posterior
+            latents = vae.encode(pixels_f, return_dict=False)[0].mode()
+        del pixels_f
         lm = torch.as_tensor(
             vae.config.latents_mean, dtype=torch.float32, device="cpu"
         ).view(1, -1, 1, 1, 1)
         ls = torch.as_tensor(
             vae.config.latents_std, dtype=torch.float32, device="cpu"
         ).view(1, -1, 1, 1, 1)
-        latents = latents.to(torch.float16).float().cpu()
-        latents = ((latents - lm) / ls).to(device=device, dtype=torch.float32)
+        latents = ((latents.float().cpu() - lm) / ls).to(device=device,
+                                                          dtype=torch.float32)
         del lm, ls
         patch = tuple(getattr(pipe, "patch_size", (1, 2, 2)))
         rows = patchify_video_latents(latents, patch)  # (target_rows, 24*4)
@@ -675,73 +707,34 @@ class _FunControlPatch:
         return self
 
     # ---- ComfyUI init_stream：c = before_proj(proj(rows)) 替换视频行 + h 残差 ----
-    def init_stream(self, h):
-        """h：(1,S,hidden) bf16 打包序列（block0 入口）。返回 (c_init, h_after)。
-
-        rows：zero( S×196 )，控制行写目标视频行位置；proj_in 替换
-        （ComfyUI c[img_pos]=proj(rows)：img_pos = 全部视频行含条件/参考——
-        diffusers 侧目标视频行 = 打包序列尾部 num_target_video_rows 行，
-        音频行紧随其后在 ref2va 中靠后？布局里目标视频在最后一段，
-        audio 在 video 前（build_packed_sequence：audio_start<video_start））。
-        条件/参考视频行零控制（rows=0 → proj(0)=bias 会改条件行，与
-        ComfyUI 写整个 img_pos 一致吗？——ComfyUI 的 img_pos 是全部视频行
-        （含条件/参考），rows 只有 img_update=True 的行写控制值（条件/参考行
-        img_update=False → rows=0），c 里这些行 = proj(0)=bias 值，不是 0。
-        这与"条件行不受影响"语义冲突吗？—— ComfyUI 设计：控制只注入生成区
-        （后续 skip 只加目标行；init_stream 的 c 流经过控制块后输出 skip
-        只作用于目标行）。proj(0)=bias 在条件行会轻微污染 c 流，但 skip 不
-        加它们。为对齐 ComfyUI 语义，img_pos 用全部视频行（含条件/参考），
-        img_update 只在目标行。"""
-        import torch
-
-        device = h.device
-        if self.control_latent_rows is None:
-            raise ValueError("minimax.h3: init_stream 前 control_latent_rows 为 "
-                             "None——prepare_control 未跑（_layout 未初始化）。"
-                             "patch_id=" + str(id(self)))
-        rows = torch.zeros(h.shape[1], self.control_latent_rows.shape[1],
-                           dtype=torch.float32, device=device)
-        vid_pos = self._video_positions  # install 时缓存
-        upd = self._video_update_mask     # 目标行 bool mask
-        if vid_pos.device != device:
-            vid_pos = vid_pos.to(device)
-        if upd.device != device:
-            upd = upd.to(device)
-        rows[vid_pos] = torch.where(
-            upd.unsqueeze(-1), self.control_latent_rows.to(device),
-            torch.zeros_like(self.control_latent_rows).to(device))
-        # 注：rows[vid_pos] 里 upd=False（条件/参考行）写 0；upd=True（目标行）
-        # 写控制值——对齐 ComfyUI rows[img_update]=target_rows 语义
-        proj_rows = self.model.control_proj_in(rows).to(h.dtype)
-        c = h.clone()
-        c[:, vid_pos, :] = proj_rows[vid_pos]
-        c = self.model.control_blocks[0].before_proj(c)
-        return c + h  # before_proj(c).add_(h)
 
     def install(self, transformer):
-        """在 transformer 的 injection 层 forward 外包注入；保存原 forward
-        以便 restore。transformer 是 MiniMaxH3Transformer3DModel。"""
+        """VideoX-Fun 机制：替换整个 transformer.forward 为控制版（控制块栈
+        先跑产 hints，主流块栈逐层注入）。保存原 forward 以便 restore。"""
         tr = transformer
         self._tr = tr
-        self._saved_forwards = {}
-        for i in self.layers:
-            blk = tr.transformer_blocks[i]
-            self._saved_forwards[i] = blk.forward
-            blk.forward = self._make_wrapped_forward(i)
+        self._saved_forward = tr.forward
+        patch = self
+
+        def control_forward(hidden_states, audio_hidden_states,
+                            encoder_hidden_states, timestep, timestep_indices,
+                            token_tags, position_ids, video_indices, audio_indices,
+                            text_indices, attention_kwargs=None, return_dict=True):
+            return patch._control_forward_impl(
+                tr, hidden_states, audio_hidden_states, encoder_hidden_states,
+                timestep, timestep_indices, token_tags, position_ids,
+                video_indices, audio_indices, text_indices,
+                attention_kwargs=attention_kwargs, return_dict=return_dict)
+
+        tr.forward = control_forward
         self._installed = True
         return self
 
     def restore(self):
         if getattr(self, "_installed", False) and getattr(self, "_tr", None) is not None:
-            for i, orig in self._saved_forwards.items():
-                self._tr.transformer_blocks[i].forward = orig
+            self._tr.forward = self._saved_forward
             self._installed = False
-        # 资源释放（⚠️ control_latent_rows 不能清——控制流是跨激活步的
-        # 持久数据；每步 restore 后下一步 install 还要用。只清 per-step 缓存）
         self.control_rows = None
-        self.pristine_rows = None
-        self.pristine_out = None
-        self.control_rows_out = None
         import gc
         gc.collect()
         try:
@@ -750,46 +743,91 @@ class _FunControlPatch:
         except Exception:
             pass
 
-    def _make_wrapped_forward(self, block_idx):
-        patch = self
+    def _control_forward_impl(self, tr, hidden_states, audio_hidden_states,
+                              encoder_hidden_states, timestep, timestep_indices,
+                              token_tags, position_ids, video_indices, audio_indices,
+                              text_indices, attention_kwargs=None, return_dict=True):
+        """VideoX-Fun MiniMaxH3ControlTransformer3DModel.forward 复刻：
+        1. 组装 packed_hidden_states（同原版）
+        2. 控制块栈先跑产 hints（控制流初始化 = 主流克隆视频行替换控制投影）
+        3. 主流块栈逐层注入 hints（注入层块输出 += hint * strength）
+        """
+        import torch
+        from diffusers.models.transformers.transformer_minimax_h3 import (
+            MiniMaxH3TransformerOutput, MINIMAX_H3_MODALITY_NUM)
+        from diffusers.models.modeling_utils import get_parameter_dtype
 
-        def wrapped(hidden_states, temb, adaln_indices, rotary_emb,
-                    attention_mask=None):
-            orig = patch._saved_forwards[block_idx]
-            if block_idx == patch.layers[0]:
-                # 层 0：stash pristine 入口 + 原始输出；控制流走 init_stream
-                patch.pristine_rows = hidden_states.clone()
-                pristine_out = orig(hidden_states, temb, adaln_indices,
-                                    rotary_emb, attention_mask)
-                patch.pristine_out = pristine_out
-                c = patch.init_stream(hidden_states)
-                c = orig(c, temb, adaln_indices, rotary_emb, attention_mask)
-                patch.control_rows = c
-                # skip = after_proj(c)；只加目标视频行（音频行置零对齐 ComfyUI）
-                skip = patch.model.control_blocks[0].after_proj(c)
-                skip = patch._zero_audio_rows(skip)
-                return pristine_out + patch.strength * skip
-            # 后续注入层：pristine 正常走；控制流续一块并注入
-            out = orig(hidden_states, temb, adaln_indices, rotary_emb,
-                       attention_mask)
-            idx = patch.layers.index(block_idx)
-            c = orig(patch.control_rows, temb, adaln_indices, rotary_emb,
-                     attention_mask)
-            patch.control_rows = c
-            skip = patch.model.control_blocks[idx].after_proj(c)
-            skip = patch._zero_audio_rows(skip)
-            return out + patch.strength * skip
+        sequence_length = position_ids.shape[0]
+        rotary_emb = tr.rope(position_ids)
 
-        return wrapped
+        # 1. 组装 packed（同原版）
+        video_embeds = tr.proj_in(hidden_states.to(get_parameter_dtype(tr.proj_in)))
+        audio_embeds = tr.audio_proj_in(audio_hidden_states.to(get_parameter_dtype(tr.audio_proj_in)))
+        text_embeds = tr.context_embedder(encoder_hidden_states.to(get_parameter_dtype(tr.context_embedder)))
+        text_embeds = tr.token_refiner(text_embeds)
+        packed = text_embeds.new_zeros((text_embeds.shape[0], sequence_length, text_embeds.shape[-1]))
+        packed = packed.index_copy(1, text_indices, text_embeds)
+        packed = packed.index_copy(1, video_indices, video_embeds.to(text_embeds.dtype))
+        packed = packed.index_copy(1, audio_indices, audio_embeds.to(text_embeds.dtype))
 
-    def _zero_audio_rows(self, skip):
-        """音频行 skip 置零（ComfyUI skip[audio_pos]=0 复刻）——只控制视频结构，
-        不动音轨。packed 序列里音频行 = 全部音频行位置（ref2va 含参考音频）。"""
-        skip = skip.clone()
-        aud = getattr(self, "_audio_positions", None)
-        if aud is not None and len(aud):
-            skip[:, aud, :] = 0
-        return skip
+        temb = tr.time_proj(timestep)
+        temb = tr.time_embedder(temb.to(get_parameter_dtype(tr.time_embedder)))
+        adaln_indices = timestep_indices * MINIMAX_H3_MODALITY_NUM + token_tags
+
+        # 2. 控制块栈产 hints（VideoX-Fun：控制流 = packed 克隆，视频行替换控制投影）
+        hints = None
+        if self.control_latent_rows is not None:
+            control_rows = self.control_latent_rows.to(packed.device, packed.dtype)
+            if control_rows.ndim == 2:  # (rows,196) → (1,rows,196)
+                control_rows = control_rows.unsqueeze(0)
+            control_embeds = self.model.control_proj_in(
+                control_rows.to(self.model.control_proj_in.weight.dtype))
+            c = packed.clone()
+            c = c.index_copy(1, video_indices, control_embeds.to(packed.dtype))
+            # 控制块栈：块0 用 before_proj(c) + packed，后续块直接跑
+            skips = []
+            for n, cb in enumerate(self.model.control_blocks):
+                if n == 0:
+                    # before_proj 权重可能 fp32（非量化层）——对齐其 dtype 后
+                    # 转回 packed dtype（后续控制块的 norm/attn 期望 packed dtype）
+                    bp_out = cb.before_proj(c.to(cb.before_proj.weight.dtype))
+                    c = (bp_out + packed.to(bp_out.dtype)).to(packed.dtype)
+                c = cb(c, temb, adaln_indices, rotary_emb)
+                skips.append(cb.after_proj(c).to(packed.dtype))
+            # skip 只留视频行（control_apply_audio=False，音频/文本行置零）
+            hints = [self._only_video_rows(s, video_indices) for s in skips]
+
+        # 3. 主流块栈，逐层注入 hints
+        layer_to_hint = {}
+        if hints is not None:
+            for n, layer_i in enumerate(self.layers):
+                layer_to_hint[layer_i] = hints[n]
+        for i, block in enumerate(tr.transformer_blocks):
+            hidden_states = block(packed, temb, adaln_indices, rotary_emb)
+            packed = hidden_states
+            if i in layer_to_hint:
+                packed = packed + layer_to_hint[i] * self.strength
+
+        # 4. 输出头（同原版）
+        hidden_states = tr.norm_out(packed, temb, timestep_indices).to(
+            get_parameter_dtype(tr.proj_out))
+        video_output = tr.proj_out(hidden_states).index_select(1, video_indices)
+        audio_output = tr.audio_proj_out(hidden_states).index_select(1, audio_indices)
+        if not return_dict:
+            return (video_output, audio_output)
+        return MiniMaxH3TransformerOutput(sample=video_output, audio_sample=audio_output)
+
+    def _only_video_rows(self, skip, video_indices):
+        """只保留视频行的 skip，其余行置零——VideoX-Fun control_apply_audio=False
+        语义：skip 只注入视频行。非视频行（文本/音频/条件）的 skip 是控制块
+        对非控制信号的投影残值，叠加到主流会污染（网格伪影根源）。"""
+        import torch
+        out = torch.zeros_like(skip)
+        vid = video_indices
+        if vid.device != skip.device:
+            vid = vid.to(skip.device)
+        out[:, vid, :] = skip[:, vid, :]
+        return out
 
 def _enable_adaln_curves(model, grid=1025, curve_dim=8):
     """Comfy-Org pruned（adaln curves）checkpoint 结构适配（2026-11-24，
@@ -3328,7 +3366,16 @@ class _FunControlHook:
             if ctx["_layout"] is None:
                 hook._init_layout(components, block_state, i, t)
 
-            sigma = float(hook._sigma_of(block_state, i))
+            # H3 的视频 sigma 序列 = block_state.timesteps（t ∈ [0,1]，
+            # timestep = 1 - sigma）。不是步索引 i——用错会导致只有第一步
+            # 激活（exec 2328 实证：动作不精确，控制只注入了首帧）。
+            timesteps = getattr(block_state, "timesteps", None)
+            if timesteps is not None and i < len(timesteps):
+                t_val = float(timesteps[i].item() if hasattr(timesteps[i], "item")
+                              else timesteps[i])
+                sigma = hook._sigma_of(block_state, t_val)
+            else:
+                sigma = hook._sigma_of(block_state, float(t) if t is not None else 0.0)
             start = hook._sigma_of(block_state, ctx["start"], is_percent=True)
             end = hook._sigma_of(block_state, ctx["end"], is_percent=True)
             active = end <= sigma <= start
@@ -3337,11 +3384,11 @@ class _FunControlHook:
                 # 非激活：pristine 原样（不注入、不跑控制网）
                 return hook._orig(loop_self, components, block_state, i=i, t=t)
 
-            # 激活步：install transformer patch + 原 loop_step 走 pristine
+            # 激活步：install transformer patch（替换 forward 为控制版）
             tr = patch._tr
             if not getattr(patch, "_installed", False):
-                patch._video_positions, patch._video_update_mask, \
-                    patch._audio_positions = hook._packed_positions(block_state)
+                print(f"[minimax-h3] fun diag rows={patch.control_latent_rows.shape} "
+                      f"layers={len(patch.layers)}", flush=True)
                 patch.install(tr)
             try:
                 out = hook._orig(loop_self, components, block_state, i=i, t=t)

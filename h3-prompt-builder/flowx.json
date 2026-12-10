@@ -16,74 +16,11 @@
   "entry": "main.py",
   "parameters": [
     {
-      "name": "scene",
-      "type": "string",
-      "required": false,
-      "default": "t2v",
-      "description": "场景配方：t2v（文生）/ i2v（首帧图生，描述首帧之后）/ flf2v（首尾帧，描述过渡）/ ref2va（参考图换人，极简+身份锚）/ inpaint（遮罩局部，只写遮罩区内容）/ viggle（驱动视频，一句话极简）/ continuation（多轮接力，官方续接句式）"
-    },
-    {
-      "name": "shot",
+      "name": "raw",
       "type": "string",
       "required": false,
       "default": "",
-      "description": "镜头语言（可空）：如 slow dolly-in / orbit around the subject / static wide shot"
-    },
-    {
-      "name": "subject",
-      "type": "string",
-      "required": false,
-      "default": "",
-      "description": "主体与外观：服装必须写「材质+颜色+褶皱」锚（如 a young woman in a flowing red silk gown with realistic fabric folds）。ref2va 场景写人物本体（发色等），服装交给 identity_anchor"
-    },
-    {
-      "name": "action",
-      "type": "string",
-      "required": false,
-      "default": "",
-      "description": "动作节拍（逗号分隔，15s 内建议 ≤3 个）：如 dancing gracefully, turning her head slowly"
-    },
-    {
-      "name": "environment",
-      "type": "string",
-      "required": false,
-      "default": "",
-      "description": "环境与光（可空）：如 in an ornate European ballroom, warm chandelier light"
-    },
-    {
-      "name": "style",
-      "type": "string",
-      "required": false,
-      "default": "",
-      "description": "风格词（可空）：如 cinematic, shallow depth of field"
-    },
-    {
-      "name": "sound",
-      "type": "string",
-      "required": false,
-      "default": "",
-      "description": "声音描述（可空，32kHz 立体声）：如 soft orchestral music / wind and distant bells。独立成句拼在末尾"
-    },
-    {
-      "name": "identity_anchor",
-      "type": "string",
-      "required": false,
-      "default": "",
-      "description": "身份锚属性（仅 ref2va）：要锁定的服装/外观特征，如 red gown —— 自动生成 wearing the same red gown as in <Picture 1> 句式"
-    },
-    {
-      "name": "picture_refs",
-      "type": "integer",
-      "required": false,
-      "default": 0,
-      "description": "参考图占位符个数（仅 ref2va）：0=用 the picture 泛指；1=<Picture 1>；2=<Picture 2>（顺序=references 顺序，视频在前图在后）"
-    },
-    {
-      "name": "custom",
-      "type": "string",
-      "required": false,
-      "default": "",
-      "description": "自定义追加段（可空）：拼在声音段之前"
+      "description": "完整提示词（英文）。推荐语序：镜头 + 主体外观+身份锚（as in <Picture N>）+ 动作 + 环境光 + 风格。护栏检查照跑：否定词/过曝材质词/中文"
     }
   ],
   "outputs": [

@@ -65,7 +65,7 @@ Comfy-Org 发布时已固定，ComfyUI 原生即此路径）；
 同 seed 逐字节一致验证，只能用 PSNR + 人眼 + 锐度/闪烁对比。
 """
 
-OP_VERSION = "b614513f9a75"
+OP_VERSION = "441dc1dc6656"
 OP_FAMILY = "minimax_h3"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -2275,7 +2275,15 @@ def _h3_upscaler_apply_norm(src5d, scale_h, scale_w, tier=2, precision="fp16"):
                            enable_chunking=True, chunk_frames=64)
             out = out2 * std + mean   # 回到 src5d（归一化域）
     finally:
+        # upscaler 用完必须下卡：364MB 常驻 + 768×1344 二采激活会 OOM
+        # （exec 2293/2294 实测）
+        try:
+            resizer.to("cpu")
+        except Exception:
+            pass
         torch.cuda.empty_cache()
+        import gc as _gc
+        _gc.collect()
     return out.float().cpu()
 
 
@@ -3754,6 +3762,9 @@ def register(registry):
                 patchify_video_latents as _patchify_v)
             _dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
             src5d = img2img_ctx["src5d"]
+            import gc as _gc2
+            _gc2.collect()
+            torch.cuda.empty_cache()
             up_s = float(img2img_upscale or 0)
             if up_s > 1.0:
                 # latent 神经放大（LBH-123 2D）：单 job 内完成「一采 latent →

@@ -83,7 +83,22 @@ def targets(name, node_dir):
         return "image_batch" in body     # 批量 I/O 族（B5/52.2）
     if name == "image_montage.py":
         return "image_montage" in body   # 拼图节点（B5/52.2）
+    if name == "minimax_api.py":
+        return node_dir.name.startswith("mm-")  # MiniMax 云 API SDK 内核（原 flowx-minimax-nodes lib/）
     return False
+
+
+# 节点目录发现（2026-12 起为 nodes/<分类>/<节点>/ 两层结构）。
+# 节点身份 = flowx.json 的 name，与分类目录无关；分类只是物理归组。
+def node_dirs():
+    """返回 {节点目录名: 节点目录路径}（目录名 == flowx.json name）。"""
+    out = {}
+    for fj in sorted(ROOT.glob("nodes/*/*/flowx.json")):
+        d = fj.parent
+        if d.name in out:
+            raise SystemExit(f"✗ 节点目录重名：{out[d.name]} 与 {d}（目录名必须全局唯一）")
+        out[d.name] = d
+    return out
 
 
 # 算子族文件（_common/server_ops/<族>.py）→ 成员节点的 server_op.py。
@@ -182,8 +197,8 @@ def main():
     check = "--check" in sys.argv
     drift, wrote = [], 0
     sources = sorted(p for p in (ROOT / "_common").glob("*.py"))
-    nodes = sorted(p for p in ROOT.iterdir()
-                   if p.is_dir() and (p / "flowx.json").exists())
+    node_index = node_dirs()
+    nodes = sorted(node_index.values())
     for src in sources:
         want = src.read_text()
         for node in nodes:
@@ -229,7 +244,9 @@ def main():
         src = fam_dir / fam
         want = inline_deps(src.read_text())
         for member in members:
-            dst = ROOT / member / "server_op.py"
+            if member not in node_index:
+                raise SystemExit(f"✗ OP_FAMILIES[{fam}] 成员 {member} 找不到节点目录")
+            dst = node_index[member] / "server_op.py"
             if not dst.exists() or dst.read_text() != want:
                 if check:
                     drift.append(str(dst.relative_to(ROOT)))
@@ -240,7 +257,7 @@ def main():
         if drift:
             print(f"✗ 共享件漂移（{len(drift)} 个）：{drift[:5]}"
                   f"{' ...' if len(drift) > 5 else ''}")
-            print("  修复：python3 nodes/_tools/sync-common.py")
+            print("  修复：python3 _tools/sync-common.py")
             return 1
         print("✓ 共享件一致（_common → 各节点目录）")
         return 0

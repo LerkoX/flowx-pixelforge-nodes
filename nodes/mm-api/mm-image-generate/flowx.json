@@ -1,0 +1,149 @@
+{
+  "name": "mm-image-generate",
+  "displayName": "MM 文生图（MiniMax 云端）",
+  "description": "调 MiniMax 官方云 API 文生图：MiniMax-H3-Image（16MP，area 1K/2K/4K，宽高比 1:3~3:1，n≤10，接口长轮询最长 ~610s）或 image-01。纯客户端节点，产物落盘 ~/flowx-output。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "image",
+    "minimax",
+    "cloud"
+  ],
+  "icon": "🖼️",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "minimax_api.py"
+  ],
+  "parameters": [
+    {
+      "name": "prompt",
+      "type": "string",
+      "description": "画面描述。prompt_optimizer=1 时会被云端增强改写（产出描述见日志/执行记录）",
+      "required": true
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "description": "MiniMax-H3-Image（默认，16MP 高分辨率）或 image-01",
+      "required": false,
+      "default": "MiniMax-H3-Image"
+    },
+    {
+      "name": "aspect_ratio",
+      "type": "string",
+      "description": "宽高比：auto 或 X:Y（1:3 ~ 3:1）。与 size 互斥",
+      "required": false,
+      "default": "1:1"
+    },
+    {
+      "name": "area",
+      "type": "string",
+      "description": "输出面积（仅 H3-Image）：1K / 2K / 4K（API 默认 4K）。与 size 互斥",
+      "required": false,
+      "default": "2K"
+    },
+    {
+      "name": "size",
+      "type": "string",
+      "description": "精确尺寸 WIDTHxHEIGHT（如 1024x1024，仅 H3-Image）。与 aspect_ratio/area 互斥，留空不用",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "n",
+      "type": "integer",
+      "description": "生成张数 1~10",
+      "required": false,
+      "default": 1
+    },
+    {
+      "name": "prompt_optimizer",
+      "type": "string",
+      "description": "云端 prompt 增强开关：1=开启（默认）0=关闭（关闭时 H3-Image 需明确比例或尺寸）",
+      "required": false,
+      "default": "1"
+    },
+    {
+      "name": "region",
+      "type": "string",
+      "description": "API 区域：cn / global / auto",
+      "required": false,
+      "default": "cn"
+    },
+    {
+      "name": "api_key",
+      "type": "string",
+      "description": "MiniMax API key；留空回退环境变量 MINIMAX_API_KEY",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "filename_prefix",
+      "type": "string",
+      "description": "产物文件名前缀（自动追加时间戳与序号 .png）",
+      "required": false,
+      "default": "mm-image"
+    },
+    {
+      "name": "output_dir",
+      "type": "string",
+      "description": "落盘目录（默认 ~/flowx-output，须在 Studio 媒体白名单内）",
+      "required": false,
+      "default": "~/flowx-output"
+    }
+  ],
+  "env": {
+    "PROMPT": "{{ Param.prompt }}",
+    "MODEL": "{{ Param.model }}",
+    "ASPECT_RATIO": "{{ Param.aspect_ratio }}",
+    "AREA": "{{ Param.area }}",
+    "SIZE": "{{ Param.size }}",
+    "N": "{{ Param.n }}",
+    "PROMPT_OPTIMIZER": "{{ Param.prompt_optimizer }}",
+    "REGION": "{{ Param.region }}",
+    "API_KEY": "{{ Param.api_key }}",
+    "FILENAME_PREFIX": "{{ Param.filename_prefix }}",
+    "OUTPUT_DIR": "{{ Param.output_dir }}"
+  },
+  "outputs": [
+    {
+      "name": "file_path",
+      "type": "string",
+      "description": "第一张图的本地路径（画布预览用）"
+    },
+    {
+      "name": "file_paths",
+      "type": "string",
+      "description": "全部图片路径 JSON 数组"
+    },
+    {
+      "name": "count",
+      "type": "integer",
+      "description": "生成张数"
+    }
+  ],
+  "extract": {
+    "type": "codec-block",
+    "maxOutputSize": 6291456
+  },
+  "mock": {
+    "enabled": true,
+    "entry": "mock.py"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": 430,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 900,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

@@ -1,0 +1,132 @@
+{
+  "name": "mm-stt",
+  "displayName": "MM 语音识别（MiniMax 云端）",
+  "description": "调 MiniMax 官方云 API（POST /v1/speech_to_text）语音转文本：支持 json/verbose_json/srt/vtt 输出，srt/vtt 直接落盘可进字幕流水线。纯客户端节点。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "audio",
+    "stt",
+    "subtitle",
+    "minimax",
+    "cloud"
+  ],
+  "icon": "📝",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "minimax_api.py"
+  ],
+  "parameters": [
+    {
+      "name": "audio_file",
+      "type": "string",
+      "description": "音频文件路径（mp3/wav，画布可上传/拖入）",
+      "required": true
+    },
+    {
+      "name": "response_format",
+      "type": "string",
+      "description": "输出格式：json（text+duration）/ verbose_json（加分句 segments）/ srt / vtt（字幕文档）",
+      "required": false,
+      "default": "json"
+    },
+    {
+      "name": "timestamp_level",
+      "type": "string",
+      "description": "时间戳粒度（verbose_json/srt/vtt 有效）：sentence（默认）/ word",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "language",
+      "type": "string",
+      "description": "语种提示（BCP-47，如 zh / en），经请求头传递；留空自动",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "description": "STT 模型（默认 speech-02-stt）",
+      "required": false,
+      "default": "speech-02-stt"
+    },
+    {
+      "name": "region",
+      "type": "string",
+      "description": "API 区域：cn / global / auto",
+      "required": false,
+      "default": "cn"
+    },
+    {
+      "name": "api_key",
+      "type": "string",
+      "description": "MiniMax API key；留空回退环境变量 MINIMAX_API_KEY",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "output_dir",
+      "type": "string",
+      "description": "srt/vtt 落盘目录（默认 ~/flowx-output）",
+      "required": false,
+      "default": "~/flowx-output"
+    }
+  ],
+  "env": {
+    "AUDIO_FILE": "{{ Param.audio_file }}",
+    "RESPONSE_FORMAT": "{{ Param.response_format }}",
+    "TIMESTAMP_LEVEL": "{{ Param.timestamp_level }}",
+    "LANGUAGE": "{{ Param.language }}",
+    "MODEL": "{{ Param.model }}",
+    "REGION": "{{ Param.region }}",
+    "API_KEY": "{{ Param.api_key }}",
+    "OUTPUT_DIR": "{{ Param.output_dir }}"
+  },
+  "outputs": [
+    {
+      "name": "text",
+      "type": "string",
+      "description": "识别文本或 srt/vtt 字幕文档全文"
+    },
+    {
+      "name": "doc_path",
+      "type": "string",
+      "description": "srt/vtt 落盘路径（response_format=srt/vtt 时）"
+    },
+    {
+      "name": "segments_json",
+      "type": "string",
+      "description": "分句时间戳 JSON（verbose_json 时）"
+    },
+    {
+      "name": "format",
+      "type": "string",
+      "description": "响应格式"
+    }
+  ],
+  "extract": {
+    "type": "codec-block",
+    "maxOutputSize": 6291456
+  },
+  "mock": {
+    "enabled": true,
+    "entry": "mock.py"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": 340,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 300,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

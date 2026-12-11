@@ -45,7 +45,12 @@ import sys
 # 会被 gate E 拦下（image-batch-load 读本机目录、image-batch-save 写本机文件）。
 LOCAL_ONLY = {"save-image", "save-video", "load-image", "mask-paint",
               "image-batch-load", "image-batch-save", "load-video",
-              "save-mesh"}
+              "save-mesh",
+              # 纯客户端节点（2026-12 并入）：mm-* 直连 MiniMax 云端、
+              # human-confirm 本地文件信箱，不依赖推理服务/docker
+              "mm-account", "mm-file-upload", "mm-image-edit",
+              "mm-image-generate", "mm-stt", "mm-tts", "mm-video-generate",
+              "mm-video-query", "human-confirm"}
 
 # 已删除的 Studio 业务端点（去业务耦合：4 个业务端点 → 2 个通用代理）：
 # widget 里再引用就是指向 404 的死链接，第三方 API 路径语义必须自持。
@@ -65,7 +70,7 @@ def check_flowx_json_schema(root: pathlib.Path):
       parameters[].name 唯一；executor.supportedTypes 非空。
     """
     errs, warns = [], []
-    for fj in sorted(root.glob("*/flowx.json")):
+    for fj in sorted(root.glob("nodes/*/*/flowx.json")):
         node = fj.parent.name
         try:
             d = json.loads(fj.read_text())
@@ -157,9 +162,9 @@ def in_image_dirs(root: pathlib.Path) -> dict[str, str]:
         elif WHOLE_COPY_RE.match(s):
             whole = True
     if whole:
-        for d in sorted(root.iterdir()):
-            if d.is_dir() and (d / "flowx.json").is_file():
-                out.setdefault(d.name, f"/opt/flowx-nodes/{d.name}")
+        for fj in sorted(root.glob("nodes/*/*/flowx.json")):
+            d = fj.parent
+            out.setdefault(d.name, f"/opt/flowx-nodes/{d.name}")
     return out
 
 
@@ -172,7 +177,7 @@ def main() -> int:
 
     problems: list[str] = []
     checked = 0
-    for fj in sorted(root.glob("*/flowx.json")):
+    for fj in sorted(root.glob("nodes/*/*/flowx.json")):
         d = json.loads(fj.read_text())
         name = d["name"]
         checked += 1
@@ -257,7 +262,7 @@ def main() -> int:
         problems.extend(line for line in r.stderr.strip().splitlines() if line.strip())
 
     # H. widget 引用已删除的 Studio 业务端点
-    for wj in sorted(root.glob("*/ui/node-widget.js")):
+    for wj in sorted(root.glob("nodes/*/*/ui/node-widget.js")):
         for i, line in enumerate(wj.read_text().splitlines(), 1):
             s = line.strip()
             if s.startswith("*") or s.startswith("//") or s.startswith("/*"):
@@ -270,7 +275,7 @@ def main() -> int:
 
     # I. 画布侧读取地址声明（模型下拉/预览帧都由 Studio 发起 HTTP，
     #    docker 节点的 service_url 是容器内网地址，Studio 取不到）
-    for main_py in sorted(root.glob("*/main.py")):
+    for main_py in sorted(root.glob("nodes/*/*/main.py")):
         nd = main_py.parent
         src = main_py.read_text()
         wd = nd / "ui" / "widget-def.js"
@@ -297,7 +302,7 @@ def main() -> int:
     #    默认 ~/flowx-input/uploads/），路径参数由节点读盘；docker/远端执行器看不到
     #    这台机器的磁盘 ⇒ 声明了就是“能画能传但一跑就 FileNotFound”的坑。
     #    需要上传/外置存储语义的节点必须 supportedTypes: [local]。
-    for wd in sorted(root.glob("*/ui/widget-def.js")):
+    for wd in sorted(root.glob("nodes/*/*/ui/widget-def.js")):
         src = wd.read_text()
         declares = []
         if "kind: 'file'" in src:

@@ -383,7 +383,7 @@ def collect_sources():
         out.append((f"族[{fam}]", ROOT / "_common" / "server_ops" / f"{fam}.py",
                     list(members)))
     managed = {m for _, _, ms in out for m in ms}
-    for so in sorted(ROOT.glob("*/server_op.py")):
+    for so in sorted(ROOT.glob("nodes/*/*/server_op.py")):
         node = so.parent.name
         if node not in managed:  # 遗留自带（未纳入 sync-common）
             out.append((f"遗留[{node}]", so, [node]))
@@ -419,7 +419,7 @@ def run(verbose=False):
                       f"签名={info.get('params')} 归属节点={owners}")
 
     n_nodes = n_calls = 0
-    for mp in sorted(ROOT.glob("*/main.py")):
+    for mp in sorted(ROOT.glob("nodes/*/*/main.py")):
         if mp.parent.name.startswith("_"):
             continue
         n_nodes += 1
@@ -518,48 +518,48 @@ _LEGACY_OP = _LEGACY_TMPL.replace("__INPUTS__", '"image": "IMAGE", "scale": "FLO
 NEG_CASES = [
     ("E1 声明了签名没有的端口",
      _family_with('"image": "IMAGE", "scale": "FLOAT"', "image, zoom=2.0"),
-     {"selftest-node/main.py": _GOOD_NODE}, "E1 "),
+     {"nodes/core/selftest-node/main.py": _GOOD_NODE}, "E1 "),
     ("E2 必填参数没进声明",
      _family_with('"image": "IMAGE"', "image, scale"),
-     {"selftest-node/main.py": _GOOD_NODE}, "E2 "),
+     {"nodes/core/selftest-node/main.py": _GOOD_NODE}, "E2 "),
     ("E5 声明 output 但 return 里没有",
      _family_with('"image": "IMAGE"', "image", ret='{"other": image}'),
-     {"selftest-node/main.py": _GOOD_NODE}, "E5 "),
+     {"nodes/core/selftest-node/main.py": _GOOD_NODE}, "E5 "),
     ("E3 节点多传（会被静默丢弃）",
      _GOOD_FAMILY,
-     {"selftest-node/main.py": _node_src(
+     {"nodes/core/selftest-node/main.py": _node_src(
          "    run_op('selftest.op', {'image': 'i', 'zoom': 2.0}, "
          "emit_keys=['image'])\n")}, "E3 "),
     ("E4 节点漏传必填",
      _family_with('"image": "IMAGE", "scale": "FLOAT"', "image, scale"),
-     {"selftest-node/main.py": _node_src(
+     {"nodes/core/selftest-node/main.py": _node_src(
          "    run_op('selftest.op', {'image': 'i'}, emit_keys=['image'])\n")}, "E4 "),
     ("PASS 全对（装饰器形态）", _GOOD_FAMILY,
-     {"selftest-node/main.py": _GOOD_NODE}, None),
+     {"nodes/core/selftest-node/main.py": _GOOD_NODE}, None),
     ("PASS 局部变量字典 + 条件追加（iclight 写法）",
      _family_with('"image": "IMAGE", "optional": "STRING"', "image, optional=''"),
-     {"selftest-node/main.py": _node_src(
+     {"nodes/core/selftest-node/main.py": _node_src(
          "    args = {'image': 'i'}\n"
          "    if param('optional', ''):\n"
          "        args['optional'] = param('optional')\n"
          "    run_op('selftest.op', args, emit_keys=['image'])\n")}, None),
     ("WARN 动态键不 FAIL（不猜）", _GOOD_FAMILY,
-     {"selftest-node/main.py": _node_src(
+     {"nodes/core/selftest-node/main.py": _node_src(
          "    args = {}\n    for k in ['image']:\n        args[k] = 'x'\n"
          "    run_op('selftest.op', args, emit_keys=['image'])\n")}, None),
     # 第二类来源：遗留自带 server_op.py（节点目录里，两个文件都带）
     ("E3 遗留算子：节点多传（submit_job + OP 常量）", None,
-     {"selftest-node/main.py": _LEGACY_NODE.replace("inputs['scale'] = 3.0",
+     {"nodes/core/selftest-node/main.py": _LEGACY_NODE.replace("inputs['scale'] = 3.0",
                                                     "inputs['zoom'] = 3.0"),
-      "selftest-node/server_op.py": _LEGACY_OP}, "E3 "),
+      "nodes/core/selftest-node/server_op.py": _LEGACY_OP}, "E3 "),
     ("PASS 遗留算子：submit_job + OP 常量 + 条件追加", None,
-     {"selftest-node/main.py": _LEGACY_NODE,
-      "selftest-node/server_op.py": _LEGACY_OP}, None),
+     {"nodes/core/selftest-node/main.py": _LEGACY_NODE,
+      "nodes/core/selftest-node/server_op.py": _LEGACY_OP}, None),
     ("E6 两个文件抢同一算子名（上传必 409）", None,
-     {"selftest-node/main.py": _LEGACY_NODE,
-      "selftest-node/server_op.py": _LEGACY_OP,
-      "other-node/main.py": _LEGACY_NODE,
-      "other-node/server_op.py": _LEGACY_OP}, "E6 "),
+     {"nodes/core/selftest-node/main.py": _LEGACY_NODE,
+      "nodes/core/selftest-node/server_op.py": _LEGACY_OP,
+      "nodes/core/other-node/main.py": _LEGACY_NODE,
+      "nodes/core/other-node/server_op.py": _LEGACY_OP}, "E6 "),
 ]
 
 
@@ -579,8 +579,9 @@ def selftest():
             for old in (tmp / "_common" / "server_ops").glob("*.py"):
                 old.unlink()
             for d in ("selftest-node", "other-node"):
-                if (tmp / d).exists():
-                    for f in (tmp / d).iterdir():
+                nd = tmp / "nodes" / "core" / d
+                if nd.exists():
+                    for f in nd.iterdir():
                         f.unlink()
             if fam_src is not None:
                 (tmp / "_common" / "server_ops" / "selftest.py").write_text(fam_src)
@@ -589,7 +590,7 @@ def selftest():
                 if fam_src is not None else "OP_FAMILIES = {}\n")
             for rel, src in files.items():
                 f = tmp / rel
-                f.parent.mkdir(exist_ok=True)
+                f.parent.mkdir(parents=True, exist_ok=True)
                 f.write_text(src)
             ROOT = tmp
             buf = io.StringIO()

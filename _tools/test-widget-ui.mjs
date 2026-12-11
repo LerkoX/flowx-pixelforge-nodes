@@ -158,7 +158,7 @@ function findByText(el, txt) {
 
 // ---------- 载入 bundle（去掉 export 语句后当普通脚本跑）----------
 function bundle(node) {
-  const file = path.join(NODES, node, 'ui', 'node-widget.js')
+  const file = path.join(NODES, dirOf[node] || node, 'ui', 'node-widget.js')
   const src = fs.readFileSync(file, 'utf8').replace(/^export default .*$/m, '')
   return { ...new Function(src + '\nreturn { createNodeWidget, WIDGET_SPEC };')(), file }
 }
@@ -175,9 +175,13 @@ function mount(node, props) {
 
 // ---------- 扫节点：谁声明什么，就测什么 ----------
 const defs = {}
-for (const d of fs.readdirSync(NODES)) {
-  const wd = path.join(NODES, d, 'ui', 'widget-def.js')
-  if (fs.existsSync(wd)) defs[d] = fs.readFileSync(wd, 'utf8')
+const dirOf = {}
+// nodes/<分类>/<节点>/ 两层结构（2026-12 拆分）：按目录名索引，目录名全局唯一
+for (const cat of fs.readdirSync(path.join(NODES, 'nodes'))) {
+  for (const d of fs.readdirSync(path.join(NODES, 'nodes', cat))) {
+    const wd = path.join(NODES, 'nodes', cat, d, 'ui', 'widget-def.js')
+    if (fs.existsSync(wd)) { defs[d] = fs.readFileSync(wd, 'utf8'); dirOf[d] = path.join('nodes', cat, d) }
+  }
 }
 // 字段块 = 一对不含嵌套对象的花括号；在其中找声明 kind:'file' 的那个块
 const fileNodes = Object.keys(defs).filter((d) => /kind:\s*'file'/.test(defs[d]))
@@ -186,6 +190,19 @@ const fileKey = (d) => {
     if (/kind:\s*'file'/.test(block)) return (block.match(/key:\s*'([^']+)'/) || [])[1]
   }
   return undefined
+}
+// 节点的全部 kind:'file'/'files' 字段名（mm-video-generate 有 first_frame/last_frame
+// 两个单文件 + ref_images/ref_videos/ref_audio 三个多文件上传字段；全部绑定后
+// 「绑上游不出现上传入口」的断言才成立）
+const allFileKeys = (d) => {
+  const out = []
+  for (const block of defs[d].match(/\{[^{}]*\}/g) || []) {
+    if (/kind:\s*'files?'/.test(block)) {
+      const k = (block.match(/key:\s*'([^']+)'/) || [])[1]
+      if (k) out.push(k)
+    }
+  }
+  return out
 }
 // 该节点的 kind:'file' 字段是否声明 noPreview（图已在别处展示，不再单独贴预览）
 const fileFieldNoPreview = (d) => {
@@ -230,9 +247,12 @@ for (const node of fileNodes.filter((d) => targets.includes(d))) {
   }
 
   // B. 绑**上游节点输出**（paramSources.kind='node'）：只读来源标注，不出现上传入口
+  //    节点若有多个 kind:'file' 字段（mm-video-generate 的首/尾帧）必须全部绑定，
+  //    否则未绑定字段的上传入口仍渲染，误报。
+  const bKeys = allFileKeys(node)
   const elW = mount(node, {
-    params: { [key]: '{{ SomeNode.file }}' },
-    paramSources: { [key]: { kind: 'node', nodeId: 'SomeNode', nodeName: 'SomeNode', field: 'file' } },
+    params: Object.fromEntries(bKeys.map((k) => [k, '{{ SomeNode.file }}'])),
+    paramSources: Object.fromEntries(bKeys.map((k) => [k, { kind: 'node', nodeId: 'SomeNode', nodeName: 'SomeNode', field: 'file' }])),
     onParamsChange: () => {},
   })
   check(`${node}: 绑上游节点输出时不出现上传入口（只读）`,
@@ -355,7 +375,7 @@ for (const d of Object.keys(defs)) {
 }
 if (!fieldNodes.length) check('至少有一个节点 widget 可解析', false)
 function bundleSpec(node) {
-  const file = path.join(NODES, node, 'ui', 'node-widget.js')
+  const file = path.join(NODES, dirOf[node] || node, 'ui', 'node-widget.js')
   const src = fs.readFileSync(file, 'utf8').replace(/^export default .*$/m, '')
   return new Function(src + '\nreturn { createNodeWidget, WIDGET_SPEC };')()
 }

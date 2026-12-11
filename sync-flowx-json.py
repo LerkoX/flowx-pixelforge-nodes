@@ -17,7 +17,12 @@ import sys
 # 仅本地运行的节点（与 check-bundle.py 的同名集合必须一致：
 # 改了分类两处一起改，否则 sync 会写 image/bundled、check 又判它违规）
 LOCAL_ONLY = {"save-image", "save-video", "load-image", "load-video", "mask-paint",
-              "image-batch-load", "image-batch-save", "save-mesh"}
+              "image-batch-load", "image-batch-save", "save-mesh",
+              # 纯客户端节点（2026-12 并入）：mm-* 直连 MiniMax 云端、
+              # human-confirm 本地文件信箱，不依赖推理服务/docker
+              "mm-account", "mm-file-upload", "mm-image-edit",
+              "mm-image-generate", "mm-stt", "mm-tts", "mm-video-generate",
+              "mm-video-query", "human-confirm"}
 
 root = pathlib.Path(__file__).parent
 tag = "lerkobba/flowx-pixelforge-nodes:v" + (root / "BUNDLE_VERSION").read_text().strip()
@@ -30,11 +35,10 @@ if not copied and re.search(r"^COPY\s+\.\s+\S+", _dockerfile, re.M):
     # 不识别这种写法时 copied 恒为空 ⇒ 所有节点都被误判成"不在镜像里"而清掉
     # image/bundled（2026-11 实测踩中：sync 把 118 个 flowx.json 全清了，
     # 与 check-bundle.py 的清单解析口径分裂）。两边的判定必须永远同源。
-    copied = {d.name for d in root.iterdir()
-              if d.is_dir() and (d / "flowx.json").is_file()}
+    copied = {fj.parent.name for fj in root.glob("nodes/*/*/flowx.json")}
 
 changed = 0
-for fj in sorted(root.glob("*/flowx.json")):
+for fj in sorted(root.glob("nodes/*/*/flowx.json")):
     d = json.loads(fj.read_text())
     name = d["name"]
     ex = d.setdefault("executor", {})

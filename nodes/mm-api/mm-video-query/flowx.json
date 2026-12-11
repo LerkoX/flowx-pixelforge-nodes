@@ -1,0 +1,143 @@
+{
+  "name": "mm-video-query",
+  "displayName": "MM 视频任务查询",
+  "description": "查询 MiniMax 云端视频任务状态并可选下载成片。配合 mm-video-generate 的 submit_only 模式（或取回中断遗留任务）使用：MiniMax-H3 走 /v2/query，Hailuo 系列走 /v1/query + files/retrieve。纯客户端节点。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "minimax",
+    "cloud"
+  ],
+  "icon": "🔎",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "minimax_api.py"
+  ],
+  "parameters": [
+    {
+      "name": "task_id",
+      "type": "string",
+      "description": "云端任务 ID（mm-video-generate 的 task_id 输出）",
+      "required": true,
+      "source": {
+        "nodeRef": "mm-video-generate",
+        "output": "task_id",
+        "description": "推荐由 mm-video-generate 输出提供"
+      }
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "description": "提交时用的模型（决定查询端点）：MiniMax-H3 走 v2，其余走 v1",
+      "required": false,
+      "default": "MiniMax-H3"
+    },
+    {
+      "name": "auto_download",
+      "type": "string",
+      "description": "任务 succeeded 时自动下载成片：1=下载（默认）0=只查状态",
+      "required": false,
+      "default": "1"
+    },
+    {
+      "name": "wait_finish",
+      "type": "string",
+      "description": "1=阻塞轮询直到终态（适合流水线串行）0=查一次立即返回",
+      "required": false,
+      "default": "0"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "description": "轮询间隔秒（wait_finish=1 时生效，≥10）",
+      "required": false,
+      "default": 10
+    },
+    {
+      "name": "region",
+      "type": "string",
+      "description": "API 区域：cn / global / auto（须与提交任务时一致）",
+      "required": false,
+      "default": "cn"
+    },
+    {
+      "name": "api_key",
+      "type": "string",
+      "description": "MiniMax API key；留空回退环境变量 MINIMAX_API_KEY",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "filename_prefix",
+      "type": "string",
+      "description": "产物文件名前缀（自动追加时间戳与 .mp4）",
+      "required": false,
+      "default": "mm-video"
+    },
+    {
+      "name": "output_dir",
+      "type": "string",
+      "description": "落盘目录（默认 ~/flowx-output，须在 Studio 媒体白名单内）",
+      "required": false,
+      "default": "~/flowx-output"
+    }
+  ],
+  "env": {
+    "TASK_ID": "{{ Param.task_id }}",
+    "MODEL": "{{ Param.model }}",
+    "AUTO_DOWNLOAD": "{{ Param.auto_download }}",
+    "WAIT_FINISH": "{{ Param.wait_finish }}",
+    "POLL_INTERVAL": "{{ Param.poll_interval }}",
+    "REGION": "{{ Param.region }}",
+    "API_KEY": "{{ Param.api_key }}",
+    "FILENAME_PREFIX": "{{ Param.filename_prefix }}",
+    "OUTPUT_DIR": "{{ Param.output_dir }}"
+  },
+  "outputs": [
+    {
+      "name": "task_id",
+      "type": "string",
+      "description": "云端任务 ID（透传）"
+    },
+    {
+      "name": "status",
+      "type": "string",
+      "description": "任务状态：queued/running/succeeded/failed/cancelled/expired（v2）或 Queueing/Processing/Success/Fail（v1）"
+    },
+    {
+      "name": "file_path",
+      "type": "string",
+      "description": "下载落盘的 mp4 路径（succeeded 且 auto_download=1 时）"
+    },
+    {
+      "name": "error",
+      "type": "string",
+      "description": "任务失败原因（云端 error.code/message）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block",
+    "maxOutputSize": 6291456
+  },
+  "mock": {
+    "enabled": true,
+    "entry": "mock.py"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": 360,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 2200,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

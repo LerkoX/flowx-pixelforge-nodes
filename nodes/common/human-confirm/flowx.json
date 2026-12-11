@@ -1,0 +1,96 @@
+{
+  "name": "human-confirm",
+  "displayName": "人工确认门",
+  "description": "Human-in-the-loop 确认门（纯本地文件信箱，零服务依赖）：流水线跑到本节点写待确认单到 ~/.flowx-confirm/ 并阻塞等待，人工在画布节点按钮（经 Studio 信箱桥端点写本地决策文件）或 flowx-confirm CLI 提交 通过/拒绝 后流水线继续。输出 approved/decision/comment 可接下游条件分支——拒绝时走替代路径（重试/降级/人工介入），通过时走主线。说明文本支持 {{ 上游.输出 }} 模板引用。等待期间 GPU 机器可关机（节点跑在 Studio 宿主机、纯文件系统轮询）；执行中断后续跑自动重置信箱重新等待。",
+  "version": "1.0.0",
+  "author": "flowx-team",
+  "tags": [
+    "system",
+    "human-in-the-loop",
+    "gate",
+    "workflow",
+    "local"
+  ],
+  "icon": "🚦",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py"
+  ],
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  },
+  "parameters": [
+    {
+      "name": "title",
+      "type": "string",
+      "description": "确认面板标题（一句话说明要确认什么，如「分镜第 3 镜画质验收」）",
+      "required": false,
+      "default": "等待人工确认"
+    },
+    {
+      "name": "message",
+      "type": "string",
+      "description": "确认说明文本，支持 {{ 上游.输出 }} 模板——把待验收产物的信息（文本摘要/对象 ID/参数值）带进待确认单供人决策；长文本可换行",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "timeout_minutes",
+      "type": "float",
+      "description": "等待超时（分钟），0=无限等待（默认，人工验收场景）。>0 时到点按 on_timeout 策略自动决策",
+      "required": false,
+      "default": "0"
+    },
+    {
+      "name": "on_timeout",
+      "type": "string",
+      "description": "超时策略：approve=自动通过继续 / reject=自动拒绝继续（下游走拒绝分支）/ fail=节点报错中止。默认 reject",
+      "required": false,
+      "default": "reject"
+    },
+    {
+      "name": "poll_seconds",
+      "type": "float",
+      "description": "轮询决策文件的间隔（秒），最小 1，默认 5",
+      "required": false,
+      "default": "5"
+    }
+  ],
+  "mock": {
+    "enabled": true,
+    "entry": "mock.py"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 340,
+    "height": 260,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "outputs": [
+    {
+      "name": "approved",
+      "type": "integer",
+      "description": "1=人工批准 / 0=驳回（接条件分支门）"
+    },
+    {
+      "name": "decision",
+      "type": "string",
+      "description": "决策原文（approved / rejected / timeout 策略值）"
+    },
+    {
+      "name": "comment",
+      "type": "string",
+      "description": "人工备注（确认面板上填写的意见）"
+    },
+    {
+      "name": "waited_seconds",
+      "type": "float",
+      "description": "实际等待时长（秒）"
+    }
+  ]
+}

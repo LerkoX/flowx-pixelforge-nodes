@@ -1,0 +1,88 @@
+{
+  "name": "mm-file-upload",
+  "displayName": "MM 文件上传（MiniMax 云端）",
+  "description": "把本地文件上传到 MiniMax 云端文件存储（POST /v1/files/upload），返回 file_id。视频生成的参考媒体超大（>30/50MB）或需要跨节点复用时，用 mm_file://<file_id> 引用，避免 base64 塞爆请求体。纯客户端节点。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "file",
+    "minimax",
+    "cloud"
+  ],
+  "icon": "📤",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "minimax_api.py"
+  ],
+  "parameters": [
+    {
+      "name": "file_path",
+      "type": "string",
+      "description": "要上传的本地文件路径（画布可上传/拖入）",
+      "required": true
+    },
+    {
+      "name": "purpose",
+      "type": "string",
+      "description": "上传用途标识（API multipart 字段 purpose），默认 file_input",
+      "required": false,
+      "default": "file_input"
+    },
+    {
+      "name": "region",
+      "type": "string",
+      "description": "API 区域：cn / global / auto",
+      "required": false,
+      "default": "cn"
+    },
+    {
+      "name": "api_key",
+      "type": "string",
+      "description": "MiniMax API key；留空回退环境变量 MINIMAX_API_KEY",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "env": {
+    "FILE_PATH": "{{ Param.file_path }}",
+    "PURPOSE": "{{ Param.purpose }}",
+    "REGION": "{{ Param.region }}",
+    "API_KEY": "{{ Param.api_key }}"
+  },
+  "outputs": [
+    {
+      "name": "file_id",
+      "type": "string",
+      "description": "云端文件 ID；在媒体引用处写 mm_file://<file_id> 即可"
+    },
+    {
+      "name": "mm_ref",
+      "type": "string",
+      "description": "现成的 mm_file://<file_id> 引用串"
+    }
+  ],
+  "extract": {
+    "type": "codec-block",
+    "maxOutputSize": 6291456
+  },
+  "mock": {
+    "enabled": true,
+    "entry": "mock.py"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 300,
+    "height": 240,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 600,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

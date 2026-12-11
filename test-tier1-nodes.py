@@ -14,7 +14,10 @@ ROOT = pathlib.Path(__file__).parent
 
 
 def load(name):
-    d = ROOT / name
+    # nodes/<分类>/<节点>/ 两层结构：按目录名解析（全局唯一）
+    matches = sorted(ROOT.glob(f"nodes/*/{name}"))
+    assert len(matches) == 1, f"节点目录 {name} 解析到 {len(matches)} 个"
+    d = matches[0]
     sys.path.insert(0, str(d))
     try:
         spec = importlib.util.spec_from_file_location(f"{name}.main", d / "main.py")

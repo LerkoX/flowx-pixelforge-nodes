@@ -128,7 +128,7 @@ def main() -> int:
         expect = sync.family_version(sync.inline_deps(src))
         if f'OP_VERSION = "{expect}"' not in src:
             problems.append(f"{fam}: 版本戳 ≠ 内容 hash（应为 {expect}）"
-                            f"——请跑 python3 nodes/_tools/sync-common.py")
+                            f"——请跑 python3 _tools/sync-common.py")
         fdef = src.find("def register(registry)")
         wrap = WRAP_RE.search(src, fdef if fdef >= 0 else 0)
         first_reg = src.find("registry.register(", fdef if fdef >= 0 else 0)
@@ -151,8 +151,9 @@ def main() -> int:
                     f"（跨文件重名 ⇒ 上传必 409：请合并到同一族文件）")
             op_owner[op] = fam
         used: set[str] = set()
+        node_index = sync.node_dirs()
         for member in members:
-            mp = ROOT / member / "main.py"
+            mp = node_index.get(member, pathlib.Path(member)) / "main.py"
             if not mp.is_file():
                 problems.append(f"{fam}: 成员节点 {member} 缺 main.py")
                 continue

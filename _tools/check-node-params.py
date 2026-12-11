@@ -46,8 +46,7 @@ def main() -> int:
     only = [a for a in sys.argv[1:] if not a.startswith("-")]
     problems: list[str] = []
     warns: list[str] = []
-    nodes = sorted(p for p in ROOT.iterdir()
-                   if p.is_dir() and (p / "flowx.json").exists())
+    nodes = sorted(fj.parent for fj in ROOT.glob("nodes/*/*/flowx.json"))
     checked = 0
     for node in nodes:
         if only and node.name not in only:

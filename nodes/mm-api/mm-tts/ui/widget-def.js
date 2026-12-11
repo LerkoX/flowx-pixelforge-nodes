@@ -1,0 +1,22 @@
+const WIDGET_SPEC = {
+  icon: '🗣️',
+  title: 'MM 语音合成（MiniMax 云端）',
+  fields: [
+    { key: 'text', label: '文本（对白/旁白）', kind: 'textarea', placeholder: '要合成的台词…' },
+    { key: 'voice_id', label: '音色 ID（voice_id）', kind: 'text', mono: true, default: 'female-shaonv' },
+    { key: 'model', label: 'TTS 模型', kind: 'select', options: ['speech-2.8-hd', 'speech-2.8-turbo', 'speech-2.6-hd', 'speech-2.6-turbo'], default: 'speech-2.8-hd' },
+    { key: 'speed', label: '语速', kind: 'slider', min: 0.5, max: 2, step: 0.05, default: 1 },
+    { key: 'emotion', label: '情感', kind: 'select', options: ['(自动)', 'happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised', 'cold'], default: '(自动)' },
+    { key: 'format', label: '音频格式', kind: 'select', options: ['mp3', 'wav', 'flac', 'pcm'], default: 'mp3' },
+    { key: 'vol', label: '音量', kind: 'slider', min: 0.5, max: 3, step: 0.1, default: 1 },
+    { key: 'pitch', label: '音调', kind: 'slider', min: -12, max: 12, step: 1, default: 0 },
+    { key: 'language_boost', label: '语种增强（auto 自动检测）', kind: 'text', default: 'auto', advanced: true },
+    { key: 'sample_rate', label: '采样率', kind: 'select', options: ['32000', '24000', '16000', '8000'], default: '32000', advanced: true },
+    { key: 'region', label: 'API 区域', kind: 'select', options: ['cn', 'global', 'auto'], default: 'cn', advanced: true },
+    { key: 'api_key', label: 'API key（留空回退 env）', kind: 'text', mono: true, advanced: true },
+    { key: 'filename_prefix', label: '文件名前缀', kind: 'text', mono: true, default: 'mm-tts', advanced: true },
+    { key: 'output_dir', label: '落盘目录', kind: 'text', mono: true, default: '~/flowx-output', advanced: true },
+  ],
+  mediaVideoOutput: 'file_path',
+  note: '给视频配对白的正解：H3 生成视频时 prompt 不要写台词文本（会烧字幕进画面），对白全部走本节点后期配音。常用音色：female-shaonv / male-qn-qingse / female-yujie / presenter_male。',
+}

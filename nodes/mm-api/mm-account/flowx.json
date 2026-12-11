@@ -1,0 +1,73 @@
+{
+  "name": "mm-account",
+  "displayName": "MM 账户查询（MiniMax 云端）",
+  "description": "查询 MiniMax 开放平台账户余额（/account/query_balance）与模型配额（/v1/token_plan/remains），调试鉴权/计费用。纯客户端节点。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "account",
+    "minimax",
+    "cloud"
+  ],
+  "icon": "💰",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "minimax_api.py"
+  ],
+  "parameters": [
+    {
+      "name": "region",
+      "type": "string",
+      "description": "API 区域：cn / global / auto",
+      "required": false,
+      "default": "cn"
+    },
+    {
+      "name": "api_key",
+      "type": "string",
+      "description": "MiniMax API key；留空回退环境变量 MINIMAX_API_KEY",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "env": {
+    "REGION": "{{ Param.region }}",
+    "API_KEY": "{{ Param.api_key }}"
+  },
+  "outputs": [
+    {
+      "name": "balance_json",
+      "type": "string",
+      "description": "账户余额 JSON（available_amount 等）"
+    },
+    {
+      "name": "quota_json",
+      "type": "string",
+      "description": "模型配额 JSON"
+    }
+  ],
+  "extract": {
+    "type": "codec-block",
+    "maxOutputSize": 6291456
+  },
+  "mock": {
+    "enabled": true,
+    "entry": "mock.py"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 300,
+    "height": 200,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

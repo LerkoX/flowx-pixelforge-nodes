@@ -1,0 +1,174 @@
+{
+  "name": "mm-tts",
+  "displayName": "MM 语音合成（MiniMax 云端）",
+  "description": "调 MiniMax 官方云 API（POST /v1/t2a_v2）文本转语音：speech-2.8-hd 等 30+ 音色，支持语速/音量/音调/情感，输出 mp3/wav/flac/pcm 落盘。适合给视频配对白（H3 生成视频不要把台词写进 prompt，会烧字幕进画面）。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "audio",
+    "tts",
+    "minimax",
+    "cloud"
+  ],
+  "icon": "🗣️",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "minimax_api.py"
+  ],
+  "parameters": [
+    {
+      "name": "text",
+      "type": "string",
+      "description": "要合成的文本（对白/旁白）",
+      "required": true
+    },
+    {
+      "name": "voice_id",
+      "type": "string",
+      "description": "音色 ID，如 female-shaonv（默认）、male-qn-qingse、female-yujie、 presenter_male / presenter_female 等；可用 mm-account 或官方控制台查完整列表",
+      "required": false,
+      "default": "female-shaonv"
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "description": "TTS 模型：speech-2.8-hd（默认）/ speech-2.8-turbo / speech-2.6-hd / speech-2.6-turbo",
+      "required": false,
+      "default": "speech-2.8-hd"
+    },
+    {
+      "name": "speed",
+      "type": "float",
+      "description": "语速 0.5~2.0，1.0 正常",
+      "required": false,
+      "default": 1.0
+    },
+    {
+      "name": "emotion",
+      "type": "string",
+      "description": "情感控制：happy / sad / angry / fearful / disgusted / surprised / cold；留空自动",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "format",
+      "type": "string",
+      "description": "音频格式：mp3（默认）/ wav / flac / pcm",
+      "required": false,
+      "default": "mp3"
+    },
+    {
+      "name": "vol",
+      "type": "float",
+      "description": "音量 0~10，1.0 正常",
+      "required": false,
+      "default": 1.0
+    },
+    {
+      "name": "pitch",
+      "type": "integer",
+      "description": "音调 -12~12，0 正常",
+      "required": false,
+      "default": 0
+    },
+    {
+      "name": "language_boost",
+      "type": "string",
+      "description": "语种增强：auto（默认，自动检测）或 zh/en/ja/…；多语种短句建议开",
+      "required": false,
+      "default": "auto"
+    },
+    {
+      "name": "sample_rate",
+      "type": "integer",
+      "description": "采样率：32000（默认）/ 24000 / 16000 / 8000",
+      "required": false,
+      "default": 32000
+    },
+    {
+      "name": "region",
+      "type": "string",
+      "description": "API 区域：cn / global / auto",
+      "required": false,
+      "default": "cn"
+    },
+    {
+      "name": "api_key",
+      "type": "string",
+      "description": "MiniMax API key；留空回退环境变量 MINIMAX_API_KEY",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "filename_prefix",
+      "type": "string",
+      "description": "产物文件名前缀（自动追加时间戳与格式后缀）",
+      "required": false,
+      "default": "mm-tts"
+    },
+    {
+      "name": "output_dir",
+      "type": "string",
+      "description": "落盘目录（默认 ~/flowx-output）",
+      "required": false,
+      "default": "~/flowx-output"
+    }
+  ],
+  "env": {
+    "TEXT": "{{ Param.text }}",
+    "VOICE_ID": "{{ Param.voice_id }}",
+    "MODEL": "{{ Param.model }}",
+    "SPEED": "{{ Param.speed }}",
+    "EMOTION": "{{ Param.emotion }}",
+    "FORMAT": "{{ Param.format }}",
+    "VOL": "{{ Param.vol }}",
+    "PITCH": "{{ Param.pitch }}",
+    "LANGUAGE_BOOST": "{{ Param.language_boost }}",
+    "SAMPLE_RATE": "{{ Param.sample_rate }}",
+    "REGION": "{{ Param.region }}",
+    "API_KEY": "{{ Param.api_key }}",
+    "FILENAME_PREFIX": "{{ Param.filename_prefix }}",
+    "OUTPUT_DIR": "{{ Param.output_dir }}"
+  },
+  "outputs": [
+    {
+      "name": "file_path",
+      "type": "string",
+      "description": "音频文件本地路径"
+    },
+    {
+      "name": "size_bytes",
+      "type": "integer",
+      "description": "文件大小（字节）"
+    },
+    {
+      "name": "format",
+      "type": "string",
+      "description": "音频格式"
+    }
+  ],
+  "extract": {
+    "type": "codec-block",
+    "maxOutputSize": 6291456
+  },
+  "mock": {
+    "enabled": true,
+    "entry": "mock.py"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": 430,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 300,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

@@ -31,6 +31,18 @@ SKIP_NODES = {
     # 直接 urllib/http 访问服务或校验文件系统，不是参数拼装问题
     "inference-ensure": "直接访问推理服务做健康检查（无 run_op 抽象）",
     "inference-ensure-mock": "同上",
+    # 人工确认门：设计上阻塞等待人工决策文件（timeout_minutes=0 无限等），桩跑必挂死
+    "human-confirm": "人工确认门：等待人工决策文件（桩环境永远等不到）",
+    # mm-* 纯客户端节点（原 flowx-minimax-nodes）：直连 MiniMax 云 API，
+    # 不走 run_op，无 API key 的桩环境必鉴权失败——mock.py 才是它们的本地验证路径
+    "mm-account": "直连 MiniMax 云 API（无 run_op 抽象，无 key 必失败）",
+    "mm-file-upload": "同上",
+    "mm-image-edit": "同上",
+    "mm-image-generate": "同上",
+    "mm-stt": "同上",
+    "mm-tts": "同上",
+    "mm-video-generate": "同上",
+    "mm-video-query": "同上",
 }
 
 _MISSING_LIB_HINT = ("numpy", "torch", "cv2", "scipy", "skimage", "onnxruntime",
@@ -465,9 +477,9 @@ def main():
         return selftest()
     argv = [a for a in sys.argv[1:] if not a.startswith("-")]
     verbose = "--verbose" in sys.argv or "-v" in sys.argv
-    dirs = sorted([d for d in ROOT.iterdir()
-                   if (d / "flowx.json").is_file() and (d / "main.py").is_file()
-                   and (not argv or d.name in argv)], key=lambda d: d.name)
+    dirs = sorted([fj.parent for fj in ROOT.glob("nodes/*/*/flowx.json")
+                   if (fj.parent / "main.py").is_file()
+                   and (not argv or fj.parent.name in argv)], key=lambda d: d.name)
     passed, skipped, failed = [], [], []
     for d in dirs:
         st, detail = smoke(d, verbose=verbose)

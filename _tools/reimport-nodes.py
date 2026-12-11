@@ -65,7 +65,7 @@ def _verkey(v):
 def check():
     """只巡检：Studio 每个名字的**最新版** vs 仓库（版本/镜像 tag/执行器声明）。"""
     repo = {}
-    for fj in sorted(NODES.glob("*/flowx.json")):
+    for fj in sorted(NODES.glob("nodes/*/*/flowx.json")):
         d = json.loads(fj.read_text())
         repo[d["name"]] = d
     items, page = [], 1
@@ -117,8 +117,8 @@ def main():
     if "--check" in sys.argv:
         return check()
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
-    dirs = sorted([d for d in NODES.iterdir()
-                   if (d / 'flowx.json').is_file() and (not args or d.name in args)])
+    dirs = sorted([fj.parent for fj in NODES.glob("nodes/*/*/flowx.json")
+                   if (not args or fj.parent.name in args)])
     print(f"待重导 {len(dirs)} 个节点（间隔 {SLEEP}s ≈ {60/SLEEP:.0f}/分钟）")
     ok = fail = 0
     t0 = time.time()

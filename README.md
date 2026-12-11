@@ -2,10 +2,18 @@
 
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 
-本仓库是节点包的**唯一事实源**：每个子目录一个节点包（`flowx.json` + `main.py` + `flowx_client.py`，
-部分带 `server_op.py`/`ui/`/`mock.py`）。Studio 通过 `node import` 导入这些包；
-docker 执行时从共享镜像 `lerkobba/flowx-pixelforge-nodes:v<BUNDLE_VERSION>` 的
-`/opt/flowx-nodes/<name>/` 直接运行，不再从 Studio 拉取代码。
+本仓库是节点包的**唯一事实源**：每个节点一个包（`flowx.json` + `main.py` + `flowx_client.py`，
+部分带 `server_op.py`/`ui/`/`mock.py`），按 `nodes/<分类>/<节点>/` 两层组织（2026-12 起，
+分类只是物理归组，节点身份 = flowx.json 的 name，与目录位置无关；`sync-common.py` /
+`check-bundle.py` / `deploy-nodes.sh` 均按目录名全局唯一解析）。Studio 通过 `node import`
+导入这些包；docker 执行时从共享镜像 `lerkobba/flowx-pixelforge-nodes:v<BUNDLE_VERSION>` 的
+`/opt/flowx-nodes/<name>/` 直接运行（镜像内仍平铺，由 Dockerfile 构建时拍平），
+不再从 Studio 拉取代码。
+
+分类一览：`h3/`（MiniMax-H3）· `wan/`（通义万相）· `qwen/`（Qwen-Image）· `flux/` ·
+`sd/`（SD1.5/SDXL/SD3 栈）· `video/` · `image/` · `mask/`（分割/抠图）· `preprocess/` ·
+`enhance/`（修复/超分/上色/打光）· `core/`（I/O 与系统）· `misc/`（3D/换装等）·
+`common/`（流程控制，原 flowx-common-nodes）· `mm-api/`（MiniMax 云 API，原 flowx-minimax-nodes）
 
 > **仓库边界（2026-11 拆分自 flowx-pixelforge）**
 > - **本仓**：127 个节点包、算子族单一事实源 `_common/server_ops/`、共享件
@@ -21,8 +29,6 @@ docker 执行时从共享镜像 `lerkobba/flowx-pixelforge-nodes:v<BUNDLE_VERSIO
 > - 镜像 tag 保持 `lerkobba/flowx-pixelforge-nodes:v<BUNDLE_VERSION>` 不变。
 > - 跨仓测试：服务端 `inference-server/tests/test_*_plugin.py` 需要本仓代码，
 >   用 `FLOWX_NODES_DIR` 或并列同级目录 `../flowx-pixelforge-nodes` 定位。
-> - 代码注释 / 运行时提示里出现的 `nodes/…` 前缀属拆分前写法（本仓根目录已去掉该层），
->   为保持算子族内容 hash 不变故意未批量改写。
 
 
 ### B3（dev-plan §49）：SAM / GroundingDINO 分割 + 分块重绘超分

@@ -43,6 +43,13 @@ die()  { bad "$*"; exit 1; }
 
 PLUGINS_DIR_REMOTE="${PLUGINS_DIR_REMOTE:-/var/lib/flowx-inference/models/plugins.d}"
 
+# 节点裸名 → 分类目录路径索引（2026-12 起 nodes/<分类>/<节点>/ 两层结构）
+declare -A NODE_DIR=()
+while IFS= read -r fj; do
+  d="${fj%/flowx.json}"
+  NODE_DIR["$(basename "$d")"]="$d"
+done < <(cd "$ROOT" && printf '%s\n' nodes/*/*/flowx.json)
+
 family_nodes() {
   case "$1" in
     wan) echo "wan-animate wan-animate2 wan-gen wan-image-encoder-load wan-pipe \
@@ -94,10 +101,11 @@ printf '%s\n' "$sync_out" | tail -2
 
 declare -A VER=() FAMOF=()
 for n in "${NODES[@]}"; do
-  [[ -f "$n/server_op.py" ]] || { bad "$n/server_op.py 不存在"; continue; }
-  VER[$n]="$(grep -oE 'OP_VERSION = "[0-9a-f]+"' "$n/server_op.py" | head -1 \
+  [[ -n "${NODE_DIR[$n]:-}" ]] || { bad "$n 找不到节点目录"; continue; }
+  [[ -f "${NODE_DIR[$n]}/server_op.py" ]] || { bad "${NODE_DIR[$n]}/server_op.py 不存在"; continue; }
+  VER[$n]="$(grep -oE 'OP_VERSION = "[0-9a-f]+"' "${NODE_DIR[$n]}/server_op.py" | head -1 \
              | grep -oE '[0-9a-f]{12}')"
-  FAMOF[$n]="$(grep -oE 'OP_FAMILY = "[a-z_]+"' "$n/server_op.py" | head -1 \
+  FAMOF[$n]="$(grep -oE 'OP_FAMILY = "[a-z_]+"' "${NODE_DIR[$n]}/server_op.py" | head -1 \
                | grep -oE '"[a-z_]+"' | tr -d '"')"
   [[ -z "${VER[$n]:-}" ]] && bad "$n 缺 OP_VERSION（F1 合同）"
 done
@@ -106,8 +114,8 @@ done
 step "③ node import → Studio 节点库"
 fail=0
 for n in "${NODES[@]}"; do
-  [[ -d "$n" ]] || { bad "$n 目录不存在"; fail=1; continue; }
-  out="$(flowx-studio node import --type folder --path "$ROOT/$n" --overwrite 2>&1 | tail -1)"
+  [[ -n "${NODE_DIR[$n]:-}" ]] || { bad "$n 目录不存在（未在 nodes/*/*/ 下找到）"; fail=1; continue; }
+  out="$(flowx-studio node import --type folder --path "$ROOT/${NODE_DIR[$n]}" --overwrite 2>&1 | tail -1)"
   if grep -q "Imported" <<<"$out"; then
     ok "$(printf '%-24s' "$n") $(grep -oE 'id=[0-9]+' <<<"$out")  ver=${VER[$n]:-?}"
   else
@@ -143,7 +151,7 @@ if [[ "${DEPLOY_REMOTE:-0}" == "1" ]]; then
   "${SSH[@]}" "for f in $FAMS_PRE; do rm -f ${PLUGINS_DIR_REMOTE}/\${f}.py ${PLUGINS_DIR_REMOTE}/\${f}_*.py; done" \
     >/dev/null 2>&1 && ok "已清空同族旧文件（$FAMS_PRE）"
   for fam in "${!REP[@]}"; do
-    src="${REP[$fam]}/server_op.py"
+    src="${NODE_DIR[${REP[$fam]}]}/server_op.py"
     if "${SCP[@]}" "${PORT_ARGS[@]}" "$src" \
          "${SSH_HOST}:${PLUGINS_DIR_REMOTE}/${fam}_${VER[${REP[$fam]}]}.py" >/dev/null 2>&1; then
       ok "$(printf '%-24s' "${fam}_${VER[${REP[$fam]}]}.py") ← ${src}"

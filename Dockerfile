@@ -26,6 +26,15 @@ WORKDIR /opt/flowx-nodes
 # ---------------------------------------------------------------------------
 COPY . /opt/flowx-nodes/
 
+# 仓库节点为 nodes/<分类>/<节点>/ 两层结构（2026-12 拆分），镜像内保持平铺
+# /opt/flowx-nodes/<name>/ —— Studio 展开器按节点名 cd 的运行时布局不变。
+# 重名直接构建失败（与 sync-common.node_dirs 的唯一性校验同口径）。
+RUN set -e; cd /opt/flowx-nodes; \
+    for d in nodes/*/*/; do [ -f "$d/flowx.json" ] || continue; \
+      b=$(basename "$d"); \
+      [ ! -e "$b" ] || { echo "dup node dir: $b"; exit 1; }; mv "$d" "$b"; done; \
+    rm -rf nodes
+
 # Pillow 供图像/蒙版/滤镜族节点使用（image-* / mask-* 等）。远端 docker 宿主无外网，
 # 故把 manylinux cp311 wheel 随上下文带进镜像离线安装（_wheels/，见 README）。
 RUN pip install --no-cache-dir --no-index --find-links=/opt/flowx-nodes/_wheels Pillow==12.3.0

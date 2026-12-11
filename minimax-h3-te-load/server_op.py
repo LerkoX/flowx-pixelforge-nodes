@@ -65,7 +65,7 @@ Comfy-Org 发布时已固定，ComfyUI 原生即此路径）；
 同 seed 逐字节一致验证，只能用 PSNR + 人眼 + 锐度/闪烁对比。
 """
 
-OP_VERSION = "2145e93f16c8"
+OP_VERSION = "611bc856d893"
 OP_FAMILY = "minimax_h3"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -994,8 +994,9 @@ def _build_fun_controlnet(path):
         if isinstance(mod, (nn.RMSNorm, nn.LayerNorm)):
             mod.to(torch.bfloat16)
     for cb in model.control_blocks:
-        if cb.before_proj is not None:
-            cb.before_proj.to(torch.bfloat16)
+        bp = getattr(cb, "before_proj", None)  # 只有首块有 before_proj
+        if bp is not None:
+            bp.to(torch.bfloat16)
         cb.after_proj.to(torch.bfloat16)
         cb.adaln_proj.linear.to(torch.float32)  # adaln 保持 fp32
     model.control_proj_in.to(torch.float32)
@@ -1211,9 +1212,18 @@ class _FunControlPatch:
                     bp_out = cb.before_proj(c.to(cb.before_proj.weight.dtype))
                     c = (bp_out + packed.to(bp_out.dtype)).to(packed.dtype)
                 c = cb(c, temb, adaln_indices, rotary_emb)
-                skips.append(cb.after_proj(c).to(packed.dtype))
+                # VideoX-Fun VIDEOX_OFFLOAD_VACE_LATENTS：skip 立即落 CPU——
+                # 10 个 hints 全留 GPU 会多占 ~4GB（exec 2342 OOM 实证），
+                # 注入时逐层移回（同时只有 1 个 hint 在卡）。
+                skips.append(cb.after_proj(c).to(packed.dtype).to("cpu"))
             # skip 只留视频行（control_apply_audio=False，音频/文本行置零）
             hints = [self._only_video_rows(s, video_indices) for s in skips]
+            # 控制块栈跑完：释放控制流激活（exec 2343 OOM：c + 10 块激活与
+            # 主流块栈共存起峰。hints 已 CPU，主流栈只需要 hints）
+            del c, skips, control_embeds, control_rows
+            import gc as _gc
+            _gc.collect()
+            torch.cuda.empty_cache()
 
         # 3. 主流块栈，逐层注入 hints
         layer_to_hint = {}
@@ -1224,7 +1234,7 @@ class _FunControlPatch:
             hidden_states = block(packed, temb, adaln_indices, rotary_emb)
             packed = hidden_states
             if i in layer_to_hint:
-                packed = packed + layer_to_hint[i] * self.strength
+                packed = packed + layer_to_hint[i].to(packed.device) * self.strength
 
         # 4. 输出头（同原版）
         hidden_states = tr.norm_out(packed, temb, timestep_indices).to(

@@ -95,6 +95,88 @@ import torch.nn.functional as F
 
 _DEQUANT_DTYPE = "bfloat16"
 
+# _NumpySafeOpen 的 mmap 保活注册表（path → np.memmap），防 GC 后 munmap
+# 使 torch 视图悬垂（3080Ti SIGSEGV 根因）。
+_MMAP_KEEPALIVE = {}
+
+
+class _NumpySafeOpen:
+    """safetensors 只读手工读取器（只读 mmap，无 COW 提交记账）。
+
+    背景（3080Ti 32GB 实测）：safetensors 0.8 的 pt 后端 mmap 带
+    PROT_WRITE|MAP_PRIVATE（COW），内核启发式按整文件记账——34GB 文件
+    要求可用内存 ≥34GB，64GB 机（3090）能过、32GB 机 ENOMEM。
+    numpy 后端虽只读但**不支持 bf16**（非量化层 bf16 直接报
+    'data type bfloat16 not understood'）——故自实现：解析 header JSON，
+    np.memmap 只读映射整文件，per-key 零拷贝视图；bf16 以 uint16 视图进
+    torch 再 .view(torch.bfloat16) 位强转（只读权重场景安全）。
+    接口与 safe_open(framework=\"pt\") 对齐：keys()/get_tensor()。
+    """
+
+    _NP_DTYPES = {
+        "BOOL": "bool", "U8": "uint8", "I8": "int8",
+        "I16": "int16", "U16": "uint16", "I32": "int32", "I64": "int64",
+        "F16": "float16", "F32": "float32", "F64": "float64",
+    }
+
+    def __init__(self, path):
+        import json as _json
+        import struct
+        import numpy as np
+        with open(path, "rb") as fh:
+            (hlen,) = struct.unpack("<Q", fh.read(8))
+            self._meta = _json.loads(fh.read(hlen).decode("utf-8"))
+        self._data_start = 8 + hlen
+        # 全局注册保活：分发给调用方的 torch tensor 共享本 mmap 的页，
+        # with 块结束就 munmap 会让所有 tensor 变成悬垂指针 → SIGSEGV
+        # （3080Ti 实测崩在 convert 的 chunk/cat）。映射常驻进程生命周期；
+        # 文件页背书，内核内存压力下可回收，不需要主动 close。
+        self._mm = _MMAP_KEEPALIVE.get(path)
+        if self._mm is None:
+            self._mm = np.memmap(path, dtype="uint8", mode="r")
+            _MMAP_KEEPALIVE[path] = self._mm
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False  # 不 close（见 __init__ 保活说明）
+
+    def keys(self):
+        return (k for k in self._meta.keys() if k != "__metadata__")
+
+    def get_tensor(self, k):
+        import numpy as np
+        info = self._meta[k]
+        dt = info["dtype"]
+        begin, end = info["data_offsets"]
+        raw = self._mm[self._data_start + begin: self._data_start + end]
+        shape = tuple(info["shape"])
+        if dt == "BF16":
+            arr = raw.view("uint16").reshape(shape)
+            # from_numpy 零拷贝共享只读页（非可写仅 UserWarning）；
+            # 权重只读（dequant 产生新 tensor），contiguous() 对已连续
+            # tensor 是 no-op 视图，整个 int8/bf16 base 保持文件页背书、
+            # 可被内核回收。
+            return torch.from_numpy(arr).view(torch.bfloat16)
+        np_dt = self._NP_DTYPES.get(dt)
+        if np_dt is None:
+            raise TypeError(f"_NumpySafeOpen 未支持的 dtype {dt}（key={k}）")
+        return torch.from_numpy(raw.view(np_dt).reshape(shape))
+
+
+def _open_st(path):
+    """safe_open(pt) 优先；mmap ENOMEM（小内存机 COW 记账超限）退只读手工读取器。"""
+    from safetensors import safe_open
+    try:
+        return safe_open(path, framework="pt")
+    except RuntimeError as e:
+        if "mmap" not in str(e):
+            raise
+        print(f"[quant-loader] pt mmap 失败（{e}），退只读手工读取器",
+              flush=True)
+        return _NumpySafeOpen(path)
+
 
 # ---------------------------------------------------------------------------
 # ConvRot（Hadamard 旋转量化）
@@ -225,10 +307,9 @@ def _split_quant_sd(path):
     dequant 后逆转回原始基，否则输出全乱（H3 真机花屏根因）。
     """
     import json as _json
-    from safetensors import safe_open
 
     base, scales, convrot = {}, {}, {}
-    with safe_open(path, framework="pt") as f:
+    with _open_st(path) as f:
         keys = set(f.keys())
         for k in sorted(keys):
             if k.endswith(".comfy_quant"):
@@ -391,11 +472,9 @@ def _dequant_safetensors(path, dtype=None):
     ⚠️ 本函数不做 convrot 逆旋转——仅适用于未旋转量化层或小体积组件回退路径；
     带 convrot 的大模型请走 _split_quant_sd + _materialize_mixed。
     """
-    from safetensors import safe_open
-
     out = {}
     target = dtype or getattr(torch, _DEQUANT_DTYPE)
-    with safe_open(path, framework="pt") as f:
+    with _open_st(path) as f:
         keys = set(f.keys())
         for k in sorted(keys):
             if k.endswith(".comfy_quant") or k.endswith("_scale"):
@@ -484,7 +563,7 @@ def _sequential_offload(module, device, name):
 # --- 内联结束 ---
 
 
-OP_VERSION = "ef6a329539fd"
+OP_VERSION = "30a57f56efca"
 OP_FAMILY = "wan"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 class _VersionedRegistry:

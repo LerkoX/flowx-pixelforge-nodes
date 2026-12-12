@@ -61,7 +61,7 @@ from comfy_quant import (_materialize_mixed, _sequential_offload,
                          _split_quant_sd)
 # --- 内联点结束 ---
 
-OP_VERSION = "8633fcdfc40a"
+OP_VERSION = "8542278f64c6"
 OP_FAMILY = "minimax_h3_image"  # 必须等于本文件 stem（gate J 校验）
 
 H3IMG_DIR = os.environ.get("MINIMAX_H3_IMAGE_DIR", "/models/minimax-h3-image")

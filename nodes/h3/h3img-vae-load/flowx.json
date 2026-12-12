@@ -1,0 +1,94 @@
+{
+  "name": "h3img-vae-load",
+  "displayName": "H3-Image VAE 加载",
+  "description": "MiniMax-H3-Image 图像 VAE（CNN 编码器 + 2D ViT 解码器 24 层，16× 压缩 / 24 通道；Comfy fp16 单文件 ≈1.2GB，tiling 默认开，16MP 解码靠 tiling）。常驻上卡。走异步 /jobs。",
+  "version": "1.0.0",
+  "author": "flowx-team",
+  "tags": [
+    "minimax",
+    "h3-image",
+    "inference"
+  ],
+  "icon": "🎞️",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "server_op.py"
+  ],
+  "executor": {
+    "supportedTypes": [
+      "local",
+      "docker"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": true,
+      "description": "推理服务地址，如 http://192.168.1.100:8100",
+      "source": {
+        "nodeRef": "inference-ensure",
+        "output": "service_url",
+        "description": "推荐由健康检查节点输出提供"
+      }
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "Studio 宿主机侧可达的服务地址（留空则同 service_url）"
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "推理服务令牌（可空，默认读 INFERENCE_TOKEN）"
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "required": false,
+      "default": 3600,
+      "description": "job 超时秒数"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "required": false,
+      "default": 5,
+      "description": "轮询间隔秒数"
+    },
+    {
+      "name": "vae",
+      "type": "string",
+      "required": false,
+      "default": "minimax_h3_image_vae_fp16.safetensors",
+      "description": "VAE 单文件名（/models/minimax-h3-image/vae 下）"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "vae",
+      "type": "string",
+      "description": "VAE 组件引用（供 h3img-pipe）"
+    }
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 300,
+    "height": 300,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 3900,
+  "mock": {
+    "enabled": true,
+    "entry": "mock.py"
+  }
+}

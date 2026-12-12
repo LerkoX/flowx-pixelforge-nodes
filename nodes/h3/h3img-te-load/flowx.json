@@ -1,0 +1,101 @@
+{
+  "name": "h3img-te-load",
+  "displayName": "H3-Image 文本编码器加载",
+  "description": "MiniMax-H3-Image 文本编码器（Qwen3-VL-32B 截断版 int8 ≈27GB，与 H3 视频同一权重文件）+ tokenizer + processor。读 hidden_states[50] 条件 DiT。sequential offload 后 24GB 卡可跑。走异步 /jobs。",
+  "version": "1.0.0",
+  "author": "flowx-team",
+  "tags": [
+    "minimax",
+    "h3-image",
+    "inference"
+  ],
+  "icon": "📝",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "server_op.py"
+  ],
+  "executor": {
+    "supportedTypes": [
+      "local",
+      "docker"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": true,
+      "description": "推理服务地址，如 http://192.168.1.100:8100",
+      "source": {
+        "nodeRef": "inference-ensure",
+        "output": "service_url",
+        "description": "推荐由健康检查节点输出提供"
+      }
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "Studio 宿主机侧可达的服务地址（留空则同 service_url）"
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "推理服务令牌（可空，默认读 INFERENCE_TOKEN）"
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "required": false,
+      "default": 3600,
+      "description": "job 超时秒数"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "required": false,
+      "default": 5,
+      "description": "轮询间隔秒数"
+    },
+    {
+      "name": "text_encoder",
+      "type": "string",
+      "required": false,
+      "default": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+      "description": "TE 单文件名（/models/minimax-h3-image/text_encoders 下，与 H3 视频同文件）"
+    },
+    {
+      "name": "offload",
+      "type": "string",
+      "required": false,
+      "default": "sequential",
+      "description": "offload 策略：sequential=逐层 swap（推荐）/ none=CPU 推理"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "text_encoder",
+      "type": "string",
+      "description": "TEXT_ENCODER 组件引用（供 h3img-pipe）"
+    }
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 300,
+    "height": 380,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 3900,
+  "mock": {
+    "enabled": true,
+    "entry": "mock.py"
+  }
+}

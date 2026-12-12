@@ -1,0 +1,154 @@
+{
+  "name": "h3img-gen",
+  "displayName": "H3-Image 生成",
+  "description": "MiniMax-H3-Image 生成。不给参考图 = 文生图（T2I）；给 image（单张）或 images（JSON 对象 id 列表，最多 16 张）= 编辑模式，prompt 里用 <Picture 1> <Picture 2> ... 引用（顺序即编号）。固定 6 步 PDD 蒸馏、无 CFG。宽高须 32 的倍数，默认 2048×2048（4MP）；16MP 原生质量：4096×4096 + min_generation_area=16777216（24GB 卡待实测）。走异步 /jobs。",
+  "version": "1.0.0",
+  "author": "flowx-team",
+  "tags": [
+    "minimax",
+    "h3-image",
+    "inference"
+  ],
+  "icon": "🖼️",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "server_op.py"
+  ],
+  "executor": {
+    "supportedTypes": [
+      "local",
+      "docker"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": true,
+      "description": "推理服务地址，如 http://192.168.1.100:8100",
+      "source": {
+        "nodeRef": "inference-ensure",
+        "output": "service_url",
+        "description": "推荐由健康检查节点输出提供"
+      }
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "Studio 宿主机侧可达的服务地址（留空则同 service_url）"
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "推理服务令牌（可空，默认读 INFERENCE_TOKEN）"
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "required": false,
+      "default": 3600,
+      "description": "job 超时秒数"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "required": false,
+      "default": 5,
+      "description": "轮询间隔秒数"
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "required": true,
+      "description": "MODEL 管道引用（接 h3img-pipe 的 model 输出）",
+      "source": {
+        "nodeRef": "h3img-pipe",
+        "output": "model"
+      }
+    },
+    {
+      "name": "prompt",
+      "type": "string",
+      "required": true,
+      "description": "提示词（单个字符串；详细英文描述效果最佳。编辑模式用 <Picture N> 引用参考图）"
+    },
+    {
+      "name": "image",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "参考图 1（IMAGE 对象引用，可选）",
+      "source": {
+        "nodeRef": "load-image",
+        "output": "image"
+      }
+    },
+    {
+      "name": "images",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "更多参考图：IMAGE 对象 id 的 JSON 数组（可选，合计最多 16 张）"
+    },
+    {
+      "name": "width",
+      "type": "integer",
+      "required": false,
+      "default": 2048,
+      "description": "宽（32 的倍数；0=自动）"
+    },
+    {
+      "name": "height",
+      "type": "integer",
+      "required": false,
+      "default": 2048,
+      "description": "高（32 的倍数；0=自动）"
+    },
+    {
+      "name": "seed",
+      "type": "integer",
+      "required": false,
+      "default": -1,
+      "description": "随机种子（-1=随机）"
+    },
+    {
+      "name": "min_generation_area",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "最小生成画布面积（0=管线默认 4MP；16MP=16777216）"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "image",
+      "type": "string",
+      "description": "生成的图像（IMAGE 对象）"
+    },
+    {
+      "name": "seed",
+      "type": "integer",
+      "description": "实际使用的种子"
+    }
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 300,
+    "height": 480,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 3900,
+  "mock": {
+    "enabled": true,
+    "entry": "mock.py"
+  }
+}

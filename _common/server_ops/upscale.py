@@ -23,7 +23,7 @@ hires fix 走 image.upscale/latent.upscale + sd.sample(denoise<1) 重采样精�
 # 注册名统一改写为 "<基名>@<OP_VERSION>"（族内 register() 调用不用改），
 # OP_VERSION 由 nodes/_tools/sync-common.py 依本文件内容自动改写（幂等），禁止手改。
 # 改过实现的族 ⇒ 换名换文件 ⇒ 新旧版本在服务端并存、互不顶替（旧版顶不掉新版）。
-OP_VERSION = "30ed476b21d4"
+OP_VERSION = "9c5b40975702"
 OP_FAMILY = "upscale"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -161,8 +161,25 @@ def image_upscale_with_model(image, upscale_model, tile=0):
     return {"image": out_img}
 
 
+def _image_upscale(image, scale=2.0, width=0, height=0, method="lanczos"):
+    """纯 PIL 重采样放大（hires.fix 前置）。2026-12-12 从 image-upscale 节点
+    裸名 server_op.py 收编（服务端双重守卫 403）——实现与 app.ops.image_upscale
+    一致，这里懒导入委托。"""
+    from app import ops  # 懒加载：插件扫描时 app 环境未必在
+    return ops.image_upscale(image, scale, width, height, method)
+
+
 def register(registry):
     registry = _VersionedRegistry(registry, OP_VERSION)
+    registry.register(
+        "image.upscale",
+        inputs={"image": "IMAGE", "scale": "FLOAT", "width": "INT",
+                "height": "INT", "method": "STRING"},
+        outputs={"image": "IMAGE"},
+        description="Image Upscale：按 scale 倍率（默认 2.0）或目标 width/height 放大图像，"
+                    "method 支持 lanczos/bicubic/bilinear/nearest；结果对齐 8 的倍数。"
+                    "hires.fix 前置：放大 → sd.vae.encode → sd.sample(denoise 0.3~0.5) 精修细节"
+    )(_image_upscale)
     registry.register(
         "upscale_model.load",
         inputs={"name": "STRING"},

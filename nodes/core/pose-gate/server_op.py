@@ -1,32 +1,35 @@
-"""pose-gate 节点的服务端算子插件（随节点包自注册，经 POST /admin/plugins 上传）。
-
-姿态检测 + 人工确认闸门：
-- pose.detect：DWPose（ONNX 后端）全身检测 → 骨架图 IMAGE + 关键点 JSON
-  （STRING，归一化坐标，供节点 widget 画布内拖拽修正）。
-- pose.render：关键点 JSON → 重渲染骨架图（widget 改点后生成新 hint）。
-- 契约 v2 路由 /ext/gate/{key}：闸门会话（节点创建 → widget 查询/提交决策
-  → 节点轮询取决策），内存态 + TTL，服务重启即失效（节点侧超时兜底）。
-
-DWPose 检测代码移植自 preprocess 算子族（同一份 vendored ONNX Wholebody：
-yolox_l 人检 + dw-ll_ucoco_384 关键点，CPU 推理），绘图复用 controlnet_aux
-的 dwpose util（draw_bodypose/draw_handpose/draw_facepose，均吃归一化坐标）。
-与 preprocess.openpose(detector=dwpose) 的差异：本算子返回关键点且
-include_hand/include_face 对 dwpose 真正生效（旧算子对 dwpose 忽略开关，
-face/hand 恒画）。
+"""pose_gate 族：从节点裸名 server_op.py 收编（服务端双重守卫要求）。
+成员节点：pose-gate。
 """
+
+
+# --- F1 族版本化（dev-plan §47）：算子身份 = 实现内容 ------------------------
+# 注册名统一改写为 "<基名>@<OP_VERSION>"（族内 register() 调用不用改），
+# OP_VERSION 由 nodes/_tools/sync-common.py 依本文件内容自动改写（幂等），禁止手改。
+OP_VERSION = "bd7cdf2756a4"
+OP_FAMILY = "pose_gate"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
+
+
+class _VersionedRegistry:
+    """包装注册表：族内注册名一律带上版本后缀。"""
+
+    def __init__(self, inner, version):
+        self._inner = inner
+        self._version = version
+
+    def register(self, name, inputs, outputs, description=""):
+        return self._inner.register(f"{name}@{self._version}", inputs, outputs,
+                                    description)
+# ---------------------------------------------------------------------------
+
+
 import json
 import os
 import time
-
 from PIL import Image
 
-PREPROC_DIR = os.environ.get("PREPROCESSOR_MODELS_DIR", "/models/preprocessors")
 
-# ===================== DWPose（ONNX 后端，vendored） =====================
-# 移植自 nodes/_common/server_ops/preprocess.py（同源：MIT
-# Fannovel16/comfyui_controlnet_aux 的 dw_onnx/cv_ox_det.py、cv_ox_pose.py、
-# wholebody.py，裁剪为 onnxruntime-only）。权重：
-# /models/preprocessors/dwpose/{yolox_l.onnx, dw-ll_ucoco_384.onnx}
+PREPROC_DIR = os.environ.get("PREPROCESSOR_MODELS_DIR", "/models/preprocessors")
 
 
 def _dw_deps():
@@ -370,8 +373,6 @@ def _get_wholebody():
     return _wholebody
 
 
-# ===================== 骨架渲染（detect 与 render 共用同一路径） =====================
-
 def _render_kp(candidate, subset, width, height, include_hand, include_face):
     """归一化关键点（单人 (134,2)/(134,)）→ 黑底彩色骨架 PIL 图。
 
@@ -454,35 +455,16 @@ def pose_render(keypoints, include_hand=True, include_face=False):
     return {"image": img}
 
 
-# ===================== 闸门会话（契约 v2 路由） =====================
-
 _GATES = {}
-GATE_TTL = 3600  # 秒；超时未取/未决策的会话惰性清除
+
+
+GATE_TTL = 3600
 
 
 def _purge():
     now = time.time()
     for k in [k for k, v in _GATES.items() if now - v["created"] > GATE_TTL]:
         _GATES.pop(k, None)
-
-
-def register(registry):
-    registry.register(
-        "pose.detect",
-        inputs={"image": "IMAGE", "include_hand": "BOOL",
-                "include_face": "BOOL"},
-        outputs={"image": "IMAGE", "keypoints": "STRING", "width": "INT",
-                 "height": "INT"},
-        description="DWPose 姿态检测 + 关键点导出：真人照片 → 黑底彩色骨架图 + "
-                    "关键点 JSON（归一化 134 点）+ 画布宽高；供 pose-gate 节点"
-                    "人工确认/修正后用 pose.render 重渲染")(pose_detect)
-    registry.register(
-        "pose.render",
-        inputs={"keypoints": "STRING", "include_hand": "BOOL",
-                "include_face": "BOOL"},
-        outputs={"image": "IMAGE"},
-        description="关键点 JSON → 重渲染骨架图（pose-gate widget 修正后的 "
-                    "ControlNet hint 生成）")(pose_render)
 
 
 def register_routes(add_route):
@@ -572,3 +554,27 @@ def register_routes(add_route):
     add_route("/ext/gate/{key}/decision", decide, methods=("POST",))
     add_route("/ext/gate/{key}/image", result_image)
     add_route("/ext/gate/{key}", delete, methods=("DELETE",))
+
+
+def _register_pose_gate(registry):
+    registry.register(
+        "pose.detect",
+        inputs={"image": "IMAGE", "include_hand": "BOOL",
+                "include_face": "BOOL"},
+        outputs={"image": "IMAGE", "keypoints": "STRING", "width": "INT",
+                 "height": "INT"},
+        description="DWPose 姿态检测 + 关键点导出：真人照片 → 黑底彩色骨架图 + "
+                    "关键点 JSON（归一化 134 点）+ 画布宽高；供 pose-gate 节点"
+                    "人工确认/修正后用 pose.render 重渲染")(pose_detect)
+    registry.register(
+        "pose.render",
+        inputs={"keypoints": "STRING", "include_hand": "BOOL",
+                "include_face": "BOOL"},
+        outputs={"image": "IMAGE"},
+        description="关键点 JSON → 重渲染骨架图（pose-gate widget 修正后的 "
+                    "ControlNet hint 生成）")(pose_render)
+
+
+def register(registry):
+    registry = _VersionedRegistry(registry, OP_VERSION)
+    _register_pose_gate(registry)

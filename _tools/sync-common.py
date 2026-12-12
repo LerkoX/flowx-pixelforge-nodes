@@ -131,7 +131,24 @@ OP_FAMILIES = {
                 "flux-vae-decode", "flux-vae-encode", "flux-vae-load", "flux-kontext-edit"],
     "instantid.py": ["instantid-apply", "instantid-face-analyze",
                      "face-mask", "face-similarity"],
-    "upscale.py": ["upscale-model-load", "upscale-model-apply"],
+    "upscale.py": ["upscale-model-load", "upscale-model-apply",
+                   "image-upscale"],
+    # SD1.x/SDXL 核心链路族（16 节点，2026-12-12 从裸名插件收编）
+    "sd.py": ["checkpoint-loader", "checkpoint-loader-inpaint",
+              "clip-text-encode", "controlnet-load", "detail-refine",
+              "embedding-load", "empty-latent", "ksampler",
+              "ksampler-inpaint", "lora-loader", "motion-loader",
+              "vae-load", "vae-encode", "vae-decode", "vae-decode-video",
+              "vae-encode-inpaint-masked"],
+    # SD3.5 链路族（5 节点，同上收编）
+    "sd3.py": ["sd3-clip-encode", "sd3-empty-latent", "sd3-sampler",
+               "sd3-vae-decode", "sd3-vae-encode"],
+    # FLUX 扩展族（5 节点；主链路仍在 flux.py）
+    "flux_extra.py": ["flux-controlnet-load", "flux-lora-load",
+                      "flux-mask-refine", "flux-pulid-face", "flux-redux-apply"],
+    "pose_gate.py": ["pose-gate"],
+    "tripo_sr.py": ["tripo-sr"],
+    "zero123.py": ["zero123"],
     "video_enhance.py": ["video-enhance"],
     # G1 抠图族（B2，dev-plan §48）：BiRefNet 抠图（变换沿 refine/composite 走节点侧 PIL）
     "matting.py": ["matting-birefnet"],

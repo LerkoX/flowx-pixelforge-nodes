@@ -1,25 +1,38 @@
-"""zero123 节点的服务端算子插件（随节点包自注册，经 POST /admin/plugins 上传）。
-
-Stable Zero123 单图新视角合成：IMAGE -> IMAGE（新视角 RGB 图）。
-- 权重：ashawkey/stable-zero123-diffusers（公开，HF 上有完整 diffusers 目录，
-  含 unet/vae/image_encoder/scheduler/clip_camera_projection 及**自带 pipeline 代码**
-  clip_camera_projection/zero123.py——diffusers 主包已移除 StableZero123Pipeline，
-  故用该 repo 的 custom_pipeline 加载）。放 ZERO123_MODELS_DIR
-  （默认 /models/stable-zero123/），**零网络访问**（local_files_only）。
-- 依赖：diffusers（custom_pipeline + trust_remote_code）/ transformers / torch，
-  一律函数内懒加载。
-- 显存：8GB 卡用 fp16 + enable_model_cpu_offload（组件按需搬 GPU）。vram=after_op
-  用完即释放（torch.cuda.empty_cache），与 SD 等模型错峰共存。
-- 视角：elevation=仰角（±90°）/ azimuth=方位角（±180°，0=正面/90=右/180=背/-90=左）
-  / distance=相机距离（默认 0）。
-- 输入建议去背（Zero123 训练数据为白底物体）；RGBA 会合成到白底后再推理。
+"""zero123 族：从节点裸名 server_op.py 收编（服务端双重守卫要求）。
+成员节点：zero123。
 """
+
+
+# --- F1 族版本化（dev-plan §47）：算子身份 = 实现内容 ------------------------
+# 注册名统一改写为 "<基名>@<OP_VERSION>"（族内 register() 调用不用改），
+# OP_VERSION 由 nodes/_tools/sync-common.py 依本文件内容自动改写（幂等），禁止手改。
+OP_VERSION = "bbf3a3892fe5"
+OP_FAMILY = "zero123"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
+
+
+class _VersionedRegistry:
+    """包装注册表：族内注册名一律带上版本后缀。"""
+
+    def __init__(self, inner, version):
+        self._inner = inner
+        self._version = version
+
+    def register(self, name, inputs, outputs, description=""):
+        return self._inner.register(f"{name}@{self._version}", inputs, outputs,
+                                    description)
+# ---------------------------------------------------------------------------
+
+
 import os
 import threading
 
+
 ZERO123_DIR = os.environ.get("ZERO123_MODELS_DIR", "/models/stable-zero123")
 
+
 _pipe = None
+
+
 _lock = threading.Lock()
 
 
@@ -67,7 +80,7 @@ def _release():
         pass
 
 
-def register(registry):
+def _register_zero123(registry):
     @registry.register(
         "novelview.zero123",
         inputs={"image": "IMAGE", "elevation": "FLOAT", "azimuth": "FLOAT",
@@ -114,3 +127,8 @@ def register(registry):
         if str(vram) == "after_op":
             _release()
         return {"image": out, "width": out.width, "height": out.height}
+
+
+def register(registry):
+    registry = _VersionedRegistry(registry, OP_VERSION)
+    _register_zero123(registry)

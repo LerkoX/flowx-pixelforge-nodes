@@ -1,22 +1,42 @@
-"""tripo-sr 节点的服务端算子插件（随节点包自注册，经 POST /admin/plugins 上传）。
-
-TripoSR 单图 3D 重建：IMAGE -> MESH（GLB/OBJ 字节，带顶点色）。
-- 权重：/models/triposr（config.yaml + model.ckpt，MIT 许可，见 HF
-  stabilityai/TripoSR）；容器内源码 /opt/triposr/tsr（镜像内置，打过两个补丁：
-  torchmcubes→skimage fallback、rembg 懒加载）。
-- 契约 v2：register_routes 自带 /ext/meshes/{oid} 下载端点（GLB 字节流），
-  服务端核心零改动。
-- 输入图建议先去背（BiRefNet 等抠图节点）；RGBA 带透明通道亦可（TripoSR 按
-  alpha 判断是否需要去背，已透明则直接用）。
+"""tripo_sr 族：从节点裸名 server_op.py 收编（服务端双重守卫要求）。
+成员节点：tripo-sr。
 """
+
+
+# --- F1 族版本化（dev-plan §47）：算子身份 = 实现内容 ------------------------
+# 注册名统一改写为 "<基名>@<OP_VERSION>"（族内 register() 调用不用改），
+# OP_VERSION 由 nodes/_tools/sync-common.py 依本文件内容自动改写（幂等），禁止手改。
+OP_VERSION = "2a62e25679e4"
+OP_FAMILY = "tripo_sr"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
+
+
+class _VersionedRegistry:
+    """包装注册表：族内注册名一律带上版本后缀。"""
+
+    def __init__(self, inner, version):
+        self._inner = inner
+        self._version = version
+
+    def register(self, name, inputs, outputs, description=""):
+        return self._inner.register(f"{name}@{self._version}", inputs, outputs,
+                                    description)
+# ---------------------------------------------------------------------------
+
+
 import os
 import sys
 import threading
 
+
 _TRIPOSR_DIR = os.environ.get("TRIPOSR_DIR", "/models/triposr")
+
+
 _TSR_SRC = os.environ.get("TSR_SRC", "/opt/triposr")
 
+
 _model = None
+
+
 _lock = threading.Lock()
 
 
@@ -50,7 +70,35 @@ def _release():
         pass
 
 
-def register(registry):
+def register_routes(add_route):
+    """契约 v2：MESH 对象的下载端点（节点包自带，服务端核心不动）。
+
+    store 在请求时才 import（插件在 main 装配期加载，顶层 import 会撞循环导入）。
+    """
+    def download(oid: str):
+        from fastapi import HTTPException
+        from fastapi.responses import Response
+        from app.main import store
+        try:
+            entry = store.get(oid, "MESH")
+        except KeyError:
+            raise HTTPException(status_code=404,
+                                detail=f"mesh '{oid}' not found (expired?)")
+        data = entry["data"]
+        if isinstance(data, str):
+            data = data.encode("utf-8")
+        is_glb = data[:4] == b"glTF"
+        ct = "model/gltf-binary" if is_glb else "text/plain; charset=utf-8"
+        ext = ".glb" if is_glb else ".obj"
+        return Response(
+            content=data, media_type=ct,
+            headers={"Content-Disposition":
+                     f'attachment; filename="mesh_{oid[:8]}{ext}"'})
+
+    add_route("/ext/meshes/{oid}", download)
+
+
+def _register_tripo_sr(registry):
     @registry.register(
         "mesh.triposr",
         inputs={"image": "IMAGE", "foreground_ratio": "FLOAT",
@@ -95,29 +143,6 @@ def register(registry):
                 "format": fmt}
 
 
-def register_routes(add_route):
-    """契约 v2：MESH 对象的下载端点（节点包自带，服务端核心不动）。
-
-    store 在请求时才 import（插件在 main 装配期加载，顶层 import 会撞循环导入）。
-    """
-    def download(oid: str):
-        from fastapi import HTTPException
-        from fastapi.responses import Response
-        from app.main import store
-        try:
-            entry = store.get(oid, "MESH")
-        except KeyError:
-            raise HTTPException(status_code=404,
-                                detail=f"mesh '{oid}' not found (expired?)")
-        data = entry["data"]
-        if isinstance(data, str):
-            data = data.encode("utf-8")
-        is_glb = data[:4] == b"glTF"
-        ct = "model/gltf-binary" if is_glb else "text/plain; charset=utf-8"
-        ext = ".glb" if is_glb else ".obj"
-        return Response(
-            content=data, media_type=ct,
-            headers={"Content-Disposition":
-                     f'attachment; filename="mesh_{oid[:8]}{ext}"'})
-
-    add_route("/ext/meshes/{oid}", download)
+def register(registry):
+    registry = _VersionedRegistry(registry, OP_VERSION)
+    _register_tripo_sr(registry)

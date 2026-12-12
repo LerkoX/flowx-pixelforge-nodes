@@ -61,7 +61,7 @@ from comfy_quant import (_materialize_mixed, _sequential_offload,
                          _split_quant_sd)
 # --- 内联点结束 ---
 
-OP_VERSION = "477e4f5cb234"
+OP_VERSION = "8633fcdfc40a"
 OP_FAMILY = "minimax_h3_image"  # 必须等于本文件 stem（gate J 校验）
 
 H3IMG_DIR = os.environ.get("MINIMAX_H3_IMAGE_DIR", "/models/minimax-h3-image")
@@ -153,6 +153,19 @@ def _resolve(subdir, name, default=""):
 def _device():
     import torch
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+class _ExecDeviceSentinel:
+    """sequential offload 后的执行设备哨兵（与 qwen/wan 同款）。
+
+    diffusers 靠组件 _hf_hook.execution_device 推断执行设备；没有它会
+    回落 cpu → 输入留 cpu 撞已上卡权重（exec 2358 真机实证：
+    norm_out 的 scale.index_select(0, timestep_indices) cpu/cuda 冲突）。
+    注意哨兵不带 pre_forward——encoders.py 会手动触发
+    hook.pre_forward（若有），我们的逐层 hook 挂在层上不需要它。
+    """
+
+    execution_device = "cuda"
 
 
 _EXEC_DEV_PATCHED = False
@@ -347,8 +360,14 @@ def _build_transformer(path, dtype):
           f"{tuple(_curve_table.shape)}，time_embedder 权重已跳过", flush=True)
 
     # PDD 头拆分：final_layer.video_out [n_heads*patch_dim, hidden] fp32
-    # 堆叠 → pdd_proj_out.{0..n-1}（diffusers 是 ModuleList 独立头；
-    # denoise 按 pdd_step_index 选头——ComfyUI 是同布局堆叠，数值等价）
+    # 堆叠 → pdd_proj_out.{0..n-1}（diffusers 是 ModuleList 独立头）。
+    # ⚠️ Comfy 堆叠语义**不是** 6 个独立头（exec 2360 马赛克根因，
+    # 读 comfy/ldm/minimax/model.py _pdd_head 实锤）：
+    #   row block 0 是完整头，后续块是**偏移量**——步 i 的有效头：
+    #   i=0 → rows[0]；i≥1 → rows[0] + rows[i]（dt 加权退化为系数 1）
+    # diffusers 的 pdd_proj_out[i] 是独立完整头 → 转换时必须把
+    # rows[0] 加回到 rows[i]（bias 同规则），否则步 1~5 用的全是
+    # 偏移量 → 输出色块马赛克（色调对、块内纹理对、无形状）。
     pdd_sd = {}
     vw = base.pop("final_layer.video_out.weight", None)
     vb = base.pop("final_layer.video_out.bias", None)
@@ -369,13 +388,17 @@ def _build_transformer(path, dtype):
               f"（config 将覆盖）", flush=True)
         cfg["num_pdd_heads"] = n_heads
     for i in range(n_heads):
-        pdd_sd[f"pdd_proj_out.{i}.weight"] = (
-            vw[i * patch_dim:(i + 1) * patch_dim].contiguous())
-        pdd_sd[f"pdd_proj_out.{i}.bias"] = (
-            vb[i * patch_dim:(i + 1) * patch_dim].contiguous())
+        w_i = vw[i * patch_dim:(i + 1) * patch_dim]
+        b_i = vb[i * patch_dim:(i + 1) * patch_dim]
+        if i > 0:
+            w_i = w_i + vw[:patch_dim]
+            b_i = b_i + vb[:patch_dim]
+        pdd_sd[f"pdd_proj_out.{i}.weight"] = w_i.contiguous()
+        pdd_sd[f"pdd_proj_out.{i}.bias"] = b_i.contiguous()
     del vw, vb
     print(f"[h3img] PDD 头拆分：video_out → pdd_proj_out.0~{n_heads - 1} "
-          f"（每头 [{patch_dim}, {cfg['hidden_size']}] fp32）", flush=True)
+          f"（rows[0] 偏移加回，每头 [{patch_dim}, "
+          f"{cfg['hidden_size']}] fp32）", flush=True)
 
     # 官方视频转换函数复用：键映射规则（token_refiner/condition_proj/
     # video_patch_proj/qkv 拆分/gated FF 交换/rope 丢弃）与图像 checkpoint
@@ -424,6 +447,21 @@ def _build_transformer(path, dtype):
     del convrot
     print(f"[h3img] transformer 转换完成 {time.time()-t0:.1f}s", flush=True)
 
+    # adaln 投影 dtype 统一 fp32（exec 2359 真机实证）：checkpoint 里
+    # adaln_proj.linear.weight 是 F16 而 bias 是 BF16——assign 物化不 cast
+    # （assign=True 是替换），F.linear 直接报 "BFloat16 and Half"。
+    # ComfyUI curve 模式官方口径就是 adaln_dtype=torch.float32
+    # （comfy/ldm/minimax/model.py：curve = {"adaln_dtype": fp32 ...}）——
+    # 权重/bias 统一 fp32，temb（curve 表插值 fp32）零 cast 直进，精度最好。
+    n_adaln = 0
+    for k in list(base_sd.keys()):
+        if ".adaln_proj.linear." in k or k.startswith("norm_out.linear."):
+            if base_sd[k].dtype != torch.float32:
+                base_sd[k] = base_sd[k].float()
+                n_adaln += 1
+    print(f"[h3img] adaln 投影 {n_adaln} 个 tensor 统一 fp32（curve 模式"
+          f"官方口径）", flush=True)
+
     with torch.device("meta"):
         model = MiniMaxH3ImageTransformer2DModel.from_config(cfg)
     _enable_adaln_curves(model, grid=int(_curve_table.shape[0]),
@@ -449,14 +487,18 @@ def _build_transformer(path, dtype):
 # ---------------------------------------------------------------------------
 
 def _te_config_dir():
-    """Qwen3VL config 目录：优先本族 config，回退 H3 视频的（同一 TE）。"""
-    for d in (os.path.join(H3IMG_CONFIG_DIR, "text_encoder"),
-              os.path.join(H3_CONFIG_DIR, "text_encoder")):
+    """Qwen3VL config 目录：优先本族 config，回退 H3 视频的（同一 TE）。
+
+    视频的 config 在 minimax-h3-config/FL2VA/text_encoder（真机布局，
+    2026-12-12 exec 2357 实证）——两级都要试。"""
+    cands = (os.path.join(H3IMG_CONFIG_DIR, "text_encoder"),
+             os.path.join(H3_CONFIG_DIR, "text_encoder"),
+             os.path.join(H3_CONFIG_DIR, "FL2VA", "text_encoder"))
+    for d in cands:
         if os.path.isdir(d):
             return d
     raise ValueError(
-        f"minimax-h3-image: 缺 TE config 目录（已试 {H3IMG_CONFIG_DIR}/"
-        f"text_encoder 与 {H3_CONFIG_DIR}/text_encoder）")
+        f"minimax-h3-image: 缺 TE config 目录（已试 {', '.join(cands)}）")
 
 
 def _build_text_encoder(path, dtype):
@@ -611,18 +653,27 @@ def _convert_vae_sd(sd):
         nk = nk.replace("decoder.x_embedder.", "decoder.proj_in.")
         nk = nk.replace(".attn.to_out.", ".attn.to_out.0.")
         if ".attn.to_qkv.weight" in nk:
-            q, kk, vv = v.chunk(3, dim=0)
+            # ⚠️ checkpoint 的 qkv 是 **per-head 交错**布局
+            # [q_h0|k_h0|v_h0 | q_h1|k_h1|v_h1 | ...]（Comfy attend：
+            # qkv.view(B,S,heads,3*dh).chunk(3,-1) 实锤），不是全局三段
+            # [Q|K|V]——直接 chunk(3) 会把 head 间权重错位混合（官方
+            # vae_diffusers 逐层 diff 实锤：201 层差异全在 attn.to_q/k/v，
+            # 症状 = 大结构保留但 token 级误差 → 16px 网格纹）。
+            # 正确拆法：view(heads,3,dh,dim) 后按中间维取。
+            heads = v.shape[0] // 3 // 64  # dim_head=64（config 固定）
+            w4 = v.view(heads, 3, -1, v.shape[1])
             prefix = nk.replace(".attn.to_qkv.weight", "")
-            out[f"{prefix}.attn.to_q.weight"] = q.contiguous()
-            out[f"{prefix}.attn.to_k.weight"] = kk.contiguous()
-            out[f"{prefix}.attn.to_v.weight"] = vv.contiguous()
+            out[f"{prefix}.attn.to_q.weight"] = w4[:, 0].reshape(v.shape[0]//3, v.shape[1]).contiguous()
+            out[f"{prefix}.attn.to_k.weight"] = w4[:, 1].reshape(v.shape[0]//3, v.shape[1]).contiguous()
+            out[f"{prefix}.attn.to_v.weight"] = w4[:, 2].reshape(v.shape[0]//3, v.shape[1]).contiguous()
             continue
         if ".attn.to_qkv.bias" in nk:
-            q, kk, vv = v.chunk(3, dim=0)
+            heads = v.shape[0] // 3 // 64
+            b3 = v.view(heads, 3, -1)
             prefix = nk.replace(".attn.to_qkv.bias", "")
-            out[f"{prefix}.attn.to_q.bias"] = q.contiguous()
-            out[f"{prefix}.attn.to_k.bias"] = kk.contiguous()
-            out[f"{prefix}.attn.to_v.bias"] = vv.contiguous()
+            out[f"{prefix}.attn.to_q.bias"] = b3[:, 0].reshape(-1).contiguous()
+            out[f"{prefix}.attn.to_k.bias"] = b3[:, 1].reshape(-1).contiguous()
+            out[f"{prefix}.attn.to_v.bias"] = b3[:, 2].reshape(-1).contiguous()
             continue
         if ".ff.w1." in nk:
             gate, value = v.chunk(2, dim=0)
@@ -664,20 +715,16 @@ def _build_vae(path):
             f"样例 missing={missing[:5]} unexpected="
             f"{list(res.unexpected_keys)[:5]}")
     del sd
-    # dtype：pinned 模块保持 fp32（from_config 默认全 fp32，load 已灌入），
-    # decoder transformer_blocks 转 fp16（ComfyUI 全 fp16 验证过）
-    n_fp16 = 0
-    for name, mod in vae.named_modules():
-        if name.startswith("decoder.transformer_blocks") or \
-                name in ("decoder.proj_in", "decoder.proj_out"):
-            mod.to(torch.float16)
-            n_fp16 += 1
+    # dtype：全 fp32（官方 release 口径）。曾试 decoder blocks 转 fp16
+    # （ComfyUI 全 fp16 能跑），但 diffusers decode 入口的 latents 是
+    # bf16（DiT 输出），bf16×fp16 直接 dtype 冲突（exec 2359 真机实证）
+    # ——要提速得在 decode 前 cast latents，v1 先保正确。
     vae.eval()
     dev = _device()
     if dev.type == "cuda":
         vae.to(dev)
-    print(f"[h3img] vae ready（decoder blocks fp16×{n_fp16}，其余 fp32，"
-          f"tiling 默认开）{time.time()-t0:.1f}s", flush=True)
+    print(f"[h3img] vae ready（全 fp32，tiling 默认开）"
+          f" {time.time()-t0:.1f}s", flush=True)
     return vae
 
 
@@ -734,6 +781,7 @@ def register(registry):
         mode = str(offload or "sequential").lower()
         if dev.type == "cuda" and mode not in ("none", "cpu"):
             model = _sequential_offload(model, dev, "h3img-transformer")
+            model._hf_hook = _ExecDeviceSentinel()
         info = {"model": model,
                 "pdd_sigmas": pdd_sigmas or list(_PDD_SIGMAS_DEFAULT)}
         return {"transformer": _register(
@@ -767,6 +815,7 @@ def register(registry):
         mode = str(offload or "sequential").lower()
         if dev.type == "cuda" and mode not in ("none", "cpu"):
             te = _sequential_offload(te, dev, "h3img-text_encoder")
+            te._hf_hook = _ExecDeviceSentinel()
         info = {"model": te, "tokenizer": tok, "processor": proc}
         return {"text_encoder": _register(
             key, info, _size(path), "Qwen3VLForConditionalGeneration",

@@ -7,7 +7,8 @@
   → video（VIDEO）/ image（IMAGE）+ frames/width/height/seed/wall_s
 - tela.free() → freed（STRING）：POST /free 释放 DiT/codec 显存
 
-背景（2026-12-05 调研，源码 ~/.flowx-probe/tela-src，v0.4.11）：
+背景（2026-12-05 调研，源码 ~/.flowx-probe/tela-src，v0.4.11；
+2026-12-12 服务端二进制升级 v0.5.19，spawn 带 --allow-legacy-render）：
 tela 是零 Python 单二进制引擎，`tela serve` 常驻 HTTP/JSON（127.0.0.1:8765），
 权重 + Qwen3-VL KV 前缀缓存跨请求常驻，POST /free 秒级回收 ~12.7GiB。
 相对我们 diffusers 栈：INT4/W4A8 预校准权重 11.8GB（HF sfumato-ai/MiniMax-H3-INT4，
@@ -49,7 +50,7 @@ import time
 import urllib.request
 
 # --- F1 族版本化（dev-plan §47）：算子身份 = 实现内容 ------------------------
-OP_VERSION = "eb99cbf94bd8"
+OP_VERSION = "a87442929c10"
 OP_FAMILY = "tela"  # 必须等于本文件 stem（gate J 校验）
 
 class _VersionedRegistry:
@@ -165,6 +166,10 @@ def _serve_cmd(checkpoint, quant, vram_budget, lora, spark, extra_flags,
     if vb and vb != "auto":
         cmd += ["--vram-budget", vb]
     cmd += ["--spark", "on" if int(spark) else "off"]
+    # tela ≥0.5.x 默认禁用 legacy POST /render（推 OpenAI 风 /v1/videos 异步
+    # API）；本族节点仍走 legacy 契约，spawn 时必须显式开回（0.4.x 不认识
+    # 该旗标，但服务端二进制已统一升到 0.5.19，见族头注释）。
+    cmd += ["--allow-legacy-render"]
     if str(extra_flags or "").strip():
         cmd += shlex.split(str(extra_flags))
     return cmd
@@ -482,6 +487,19 @@ def register(registry):
             # 有音频参考 → forced（用输入音轨）；无参考 → generate（H3 联合
             # 生成 32kHz 音轨，T2V 静片问题 2026-12-09 首跑实证）
             am = "forced" if audio is not None else "generate"
+        if am == "generate" and audio is None and guide is None:
+            # ⚠ 2026-12-12 实证矩阵（2355 噪音事件）：tela 的**无条件**音频
+            # 生成全坏——0.4.11/0.5.19 × int4/int8 × lcm/euler 6~28 步 ×
+            # spark 开关 × ref2va/fl2va 全部产出 4kHz+ 高频嘶声（平坦度
+            # ~0.65，正常 ~0.25），官方 showcase 的无参考音频同样近静音
+            # （rms 0.0027）= 上游从未真正支持。有参考音轨（guide 带声音或
+            # 显式 audio 参考）时条件生成正常（平坦度 ~0.30）。需要真生成
+            # 音频的纯生成场景请走 diffusers H3 栈（minimax-h3-* 节点，无条
+            # 件音频已验证正常）。
+            print("[tela] ⚠ audio=generate 且无任何音频参考：tela 无条件"
+                  "音频生成会产出嘶声噪声（上游引擎限制，0.4.11~0.5.19 全复"
+                  "现）。建议：audio_mode=forced 给音频参考 / audio_mode=none"
+                  " 后期配音 / 改用 minimax-h3 节点栈", flush=True)
         if am:
             payload["audio"] = am
         if 0 <= int(crf) <= 51:

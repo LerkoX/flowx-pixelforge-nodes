@@ -52,6 +52,14 @@ def main():
           f"refs: image={'Y' if 'image' in inputs else 'N'} "
           f"guide={'Y' if 'guide' in inputs else 'N'} "
           f"audio={'Y' if 'audio' in inputs else 'N'}", flush=True)
+    # ⚠ 2026-12-12 实证（exec 2355 噪音事件）：tela 无条件音频生成全坏
+    # （0.4.11~0.5.19 全版本复现，产出高频嘶声），有参考音轨才正常。
+    _am = str(inputs.get("audio_mode", "") or "").strip()
+    _eff_gen = (_am == "generate") or (not _am and "audio" not in inputs)
+    if _eff_gen and "audio" not in inputs and "guide" not in inputs:
+        print("[tela-gen] ⚠ audio=generate 且无音频参考：tela 无条件音频生"
+              "成会产出嘶声噪声（上游引擎限制）。建议 audio_mode=forced 给音"
+              "频参考 / none 后期配音 / 改用 minimax-h3 节点栈", flush=True)
 
     t0 = time.time()
     jid = submit_job(url, {"name": "tela.gen", "inputs": inputs}, tok)

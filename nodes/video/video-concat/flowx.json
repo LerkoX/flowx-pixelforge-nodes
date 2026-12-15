@@ -1,8 +1,8 @@
 {
   "name": "video-concat",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "displayName": "视频拼接",
-  "description": "多段视频对象拼接为一条长视频：视频流滤镜 concat（重编码）+ 音频 acrossfade 交叉淡化——长视频工作流的合成收尾",
+  "description": "多段视频对象拼接为长视频：按需裁剪 + 视频重编码硬切/剪辑 + 音频 acrossfade 交叉淡化。v1.1.0 支持匹配帧硬切（自动搜索接缝最佳切点，姿态+运动速度连续性评分）、每段起始裁帧、相邻段色彩匹配、audio_mode（auto/first/none）与音视频时长对齐",
   "category": "video",
   "language": "python",
   "inputs": [],
@@ -21,6 +21,11 @@
       "name": "segments",
       "type": "int",
       "description": "拼接段数"
+    },
+    {
+      "name": "cuts",
+      "type": "string",
+      "description": "拼接切点/色彩增益计划 JSON（每段起止帧、接缝评分、RGB 增益）"
     }
   ],
   "parameters": [
@@ -39,7 +44,7 @@
     {
       "name": "crossfade",
       "type": "float",
-      "description": "段间音频交叉淡化秒数（0=硬切；0.3~0.8 自然）",
+      "description": "段间音频交叉淡化秒数（0=硬切；0.3~0.8 自然；仅 audio_mode=auto 且全部有音轨时生效）",
       "required": false,
       "default": 0.5
     },
@@ -63,6 +68,41 @@
       "description": "service_token（可空）",
       "required": false,
       "default": ""
+    },
+    {
+      "name": "trim_starts",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "每段起始裁帧数，逗号分隔（不足补 0），如 \"0,2\"（第二段丢弃开头 2 帧）。match_frames=1 时作为额外搜索的起始下限"
+    },
+    {
+      "name": "match_frames",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "1=匹配帧硬切：自动搜索每段接缝的最佳切点（前段末尾向后/后段开头向前各 match_search 帧内，按姿态差分 MAD + 运动速度连续性评分选帧），自动丢弃第二段缓起帧/前段多余尾帧；输出 cuts 里有评分"
+    },
+    {
+      "name": "match_search",
+      "type": "integer",
+      "required": false,
+      "default": 8,
+      "description": "匹配帧搜索窗口（帧，0~60，默认 8）：接缝两侧各允许裁剪的最大帧数"
+    },
+    {
+      "name": "color_match",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "1=相邻段色彩匹配：后段按 RGB 增益对齐前段末帧（0.85~1.20 限制，消除曝光/色温跳变）"
+    },
+    {
+      "name": "audio_mode",
+      "type": "string",
+      "required": false,
+      "default": "auto",
+      "description": "音频策略：auto=全部段都有音轨才拼接音频（默认，兼容旧行为；crossfade>0 走 acrossfade）/ first=只保留第一段音轨并补静音到总时长（后段无音轨时用，TTS 交给 audio-replace）/ none=无音频（纯视频）"
     }
   ],
   "files": [

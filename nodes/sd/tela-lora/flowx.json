@@ -1,0 +1,79 @@
+{
+  "name": "tela-lora",
+  "displayName": "tela LoRA 编排",
+  "description": "tela LoRA 规格编排（纯节点，不调用推理服务）：把最多 4 组 LoRA 规格（每槽可逗号写多个）校验并拼成 tela-load.lora_spec 需要的逗号串（file[:strength[:fold|branch|ref]]）。tela 的 LoRA 是 serve 启动期 --lora 参数，无热加载；改 LoRA 后 tela-load 指纹变化会重启 sidecar。INT8 建议 fold / INT4·NVFP4 用 branch / CodecOPSD 用 ref",
+  "version": "1.0.0",
+  "author": "flowx-team",
+  "tags": [
+    "config",
+    "tela",
+    "lora"
+  ],
+  "icon": "🧩",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py"
+  ],
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "parameters": [
+    {
+      "name": "lora_1",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "LoRA 规格 1（可逗号写多个）：<文件>[:<强度>[:fold|branch|ref]]；文件在 $TELA_MODELS/loras/ 下解析，强度默认 1.0"
+    },
+    {
+      "name": "lora_2",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "LoRA 规格 2（可空；格式同 lora_1）"
+    },
+    {
+      "name": "lora_3",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "LoRA 规格 3（可空；格式同 lora_1）"
+    },
+    {
+      "name": "lora_4",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "LoRA 规格 4（可空；格式同 lora_1）"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "lora",
+      "type": "string",
+      "description": "规范化 LoRA 规格串（逗号分隔），接 tela-load.lora_spec 参数"
+    },
+    {
+      "name": "count",
+      "type": "integer",
+      "description": "LoRA 条数"
+    }
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": 330,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2",
+  "mock": {
+    "enabled": true,
+    "entry": "mock.py"
+  }
+}

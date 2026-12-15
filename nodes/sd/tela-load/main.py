@@ -20,7 +20,7 @@ def main():
         "checkpoint": param("checkpoint", "minimax-h3-ref2va-int4.safetensors"),
         "quant": param("quant", "dit=w4a8"),
         "vram_budget": param("vram_budget", "auto"),
-        "lora": param("lora", ""),
+        "lora_spec": param("lora_spec", ""),
         "spark": param("spark", 1, int),
         "extra_flags": param("extra_flags", ""),
         "port": param("port", 8765, int),
@@ -28,7 +28,7 @@ def main():
     }
     print(f"[tela-load] checkpoint={inputs['checkpoint']} "
           f"quant={inputs['quant']} budget={inputs['vram_budget']} "
-          f"lora={inputs['lora'] or '(preset)'} spark={inputs['spark']}",
+          f"lora_spec={inputs['lora_spec'] or '(无)'} spark={inputs['spark']}",
           flush=True)
 
     t0 = time.time()

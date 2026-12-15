@@ -1,7 +1,7 @@
 """tela 族：sfumato-ai/tela（裸金属 C++20/CUDA H3 推理引擎）sidecar 集成。
 
 算子（v2，2026-12-15 对齐 tela v0.5.21）：
-- tela.load(checkpoint, quant, vram_budget, lora, spark, extra_flags, port,
+- tela.load(checkpoint, quant, vram_budget, lora_spec, spark, extra_flags, port,
   load_timeout) → server（STRING）：幂等 spawn/复用 `tela serve` 常驻子进程
 - tela.gen(image/image_refs/guide/audio/extend_video/dub_video/control_*,
   prompt, ... 采样/尺寸/窗口/refmod/upscaler/latent_upscaler/guidance/slg)
@@ -77,7 +77,7 @@ import urllib.request
 
 # --- F1 族版本化（dev-plan §47）：算子身份 = 实现内容 ------------------------
 # OP_VERSION 由 nodes/_tools/sync-common.py 依本文件内容自动改写（幂等），禁止手改。
-OP_VERSION = "f3a9a7d258fd"
+OP_VERSION = "0a862373d856"
 OP_FAMILY = "tela"  # 必须等于本文件 stem（gate J 校验）
 
 
@@ -201,11 +201,11 @@ def _health(port):
     return body if st == 200 and isinstance(body, dict) else None
 
 
-def _fingerprint(checkpoint, quant, vram_budget, lora, spark, extra_flags,
-                 port):
+def _fingerprint(checkpoint, quant, vram_budget, lora_spec, spark,
+                 extra_flags, port):
     # ⚠ 把 OP_VERSION 纳入指纹：算子升级（如切 /v1/* 需要新 startup 旗标）
     # 后，旧指纹的常驻 sidecar 必须被重启，不能复用旧参数启动的进程。
-    raw = json.dumps([checkpoint, quant, vram_budget, lora, spark,
+    raw = json.dumps([checkpoint, quant, vram_budget, lora_spec, spark,
                       extra_flags, port, OP_VERSION], sort_keys=True)
     import hashlib
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
@@ -228,8 +228,8 @@ def _stop_pid(pid):
     time.sleep(1.0)
 
 
-def _serve_cmd(checkpoint, quant, vram_budget, lora, spark, extra_flags,
-               port):
+def _serve_cmd(checkpoint, quant, vram_budget, lora_spec, spark,
+               extra_flags, port):
     """构造 `tela serve` 命令行（契约：docs/cli.md Core Flags）。"""
     if not os.path.exists(TELA_BIN):
         raise FileNotFoundError(
@@ -243,7 +243,7 @@ def _serve_cmd(checkpoint, quant, vram_budget, lora, spark, extra_flags,
                 else os.path.join(TELA_MODELS, "diffusion_models", ck)]
     for q in [s.strip() for s in str(quant or "").split(",") if s.strip()]:
         cmd += ["--quant", q]
-    for spec in [s.strip() for s in str(lora or "").split(",") if s.strip()]:
+    for spec in [s.strip() for s in str(lora_spec or "").split(",") if s.strip()]:
         cmd += ["--lora", spec]
     vb = str(vram_budget or "auto").strip()
     if vb and vb != "auto":
@@ -260,10 +260,10 @@ def _serve_cmd(checkpoint, quant, vram_budget, lora, spark, extra_flags,
     return cmd
 
 
-def _ensure_server(checkpoint, quant, vram_budget, lora, spark, extra_flags,
-                   port, load_timeout):
+def _ensure_server(checkpoint, quant, vram_budget, lora_spec, spark,
+                   extra_flags, port, load_timeout):
     """幂等：健康且指纹一致 → 复用；否则杀旧 + spawn + 轮询 ready。"""
-    fp = _fingerprint(checkpoint, quant, vram_budget, lora, spark,
+    fp = _fingerprint(checkpoint, quant, vram_budget, lora_spec, spark,
                       extra_flags, port)
     st = _read_state()
     if st.get("fingerprint") == fp and _pid_alive(st.get("pid")):
@@ -288,7 +288,7 @@ def _ensure_server(checkpoint, quant, vram_budget, lora, spark, extra_flags,
     log = open(LOG_FILE, "ab", buffering=0)
     log.write(f"\n===== tela serve spawn {time.strftime('%F %T')} "
               f"fp={fp} =====\n".encode())
-    cmd = _serve_cmd(checkpoint, quant, vram_budget, lora, spark,
+    cmd = _serve_cmd(checkpoint, quant, vram_budget, lora_spec, spark,
                      extra_flags, port)
     env = dict(os.environ)
     env["TELA_MODELS"] = TELA_MODELS
@@ -747,7 +747,7 @@ def register(registry):
     @registry.register(
         "tela.load",
         inputs={"checkpoint": "STRING", "quant": "STRING",
-                "vram_budget": "STRING", "lora": "STRING", "spark": "INT",
+                "vram_budget": "STRING", "lora_spec": "STRING", "spark": "INT",
                 "extra_flags": "STRING", "port": "INT",
                 "load_timeout": "INT"},
         outputs={"server": "STRING"},
@@ -757,15 +757,17 @@ def register(registry):
                     "diffusion_models/ 下的文件名（如 minimax-h3-ref2va-int4"
                     ".safetensors，INT4 自包含 11.8GB，sm_86+）或绝对路径；"
                     "quant 逗号分隔（dit=w4a8,vae-video-dec=int8,...）；"
-                    "lora 逗号分隔 file:strength[:fold|branch|ref]；"
-                    "vram_budget auto|6gb|8gb|12gb|16gb。启动带 "
-                    "--allow-local-paths（/v1/* 本地路径传参）")
+                    "vram_budget auto|6gb|8gb|12gb|16gb；lora_spec 为逗号分隔的 "
+                    "--lora 规格串 file:strength[:fold|branch|ref]（由 "
+                    "tela-lora 编排节点提供，留空=不挂 LoRA）。"
+                    "启动带 --allow-local-paths（/v1/* 本地路径传参）")
     def _op_load(checkpoint="minimax-h3-ref2va-int4.safetensors",
-                 quant="dit=w4a8", vram_budget="auto", lora="", spark=1,
+                 quant="dit=w4a8", vram_budget="auto", lora_spec="",
+                 spark=1,
                  extra_flags="", port=_DEFAULT_PORT, load_timeout=600):
         t0 = time.time()
         st, reused, h = _ensure_server(
-            checkpoint, quant, vram_budget, lora, spark, extra_flags,
+            checkpoint, quant, vram_budget, lora_spec, spark, extra_flags,
             int(port), int(load_timeout))
         info = {"port": st["port"], "reused": reused,
                 "gpu": h.get("gpu", "?"),

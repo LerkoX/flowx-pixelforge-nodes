@@ -2,7 +2,7 @@
   "name": "tela-load",
   "version": "1.0.0",
   "displayName": "tela 引擎装载",
-  "description": "启动/复用 tela serve sidecar（sfumato-ai/tela 裸金属 C++20/CUDA 推理引擎，MiniMax-H3 INT4/W4A8）。幂等：进程存活+health ready+配置指纹一致则复用，否则重启。权重：HF sfumato-ai/MiniMax-H3-INT4（11.8GB 自包含，sm_86+）+ Comfy-Org/MiniMax-H3 的 TE/VAE，按 tela --models 目录布局落位（见节点 README）",
+  "description": "启动/复用 tela serve sidecar（sfumato-ai/tela 裸金属 C++20/CUDA 引擎，/v1 接口）。幂等：进程存活+health ready+配置指纹一致则复用，否则重启。LoRA 不在此节点配置——由上游 tela-lora 编排节点产出规格串接到 lora_spec（留空=不挂 LoRA）；权重按 tela --models 目录布局（diffusion_models/text_encoders/vae/loras/...）",
   "category": "video",
   "language": "python",
   "inputs": [],
@@ -45,10 +45,11 @@
       "description": "显存硬顶：auto/6gb/8gb/12gb/16gb。与 Python 侧 H3/Wan 组件同卡混跑时建议 8gb 档"
     },
     {
-      "name": "lora",
+      "name": "lora_spec",
       "type": "string",
+      "required": false,
       "default": "",
-      "description": "LoRA 规格，逗号分隔多个：file[:strength[:fold|branch|ref]]。file 在 TELA_MODELS/loras/ 下解析；'none' 清 preset 默认 LoRA。branch=运行时分支（INT4 权重不重写），fold=折叠进权重（慢但零运行时开销）"
+      "description": "LoRA 规格串（接 tela-lora 编排节点输出 {{ Lora.lora }}；留空=不挂 LoRA）。启动时按逗号拆成多个 --lora 参数；改规格会改变配置指纹并重启 sidecar"
     },
     {
       "name": "spark",

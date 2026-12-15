@@ -1,0 +1,176 @@
+{
+  "name": "tela-refmod",
+  "version": "1.0.0",
+  "displayName": "tela RefMod 构建",
+  "description": "tela refmod 子命令：参考图/视频/音频 → 可复用 RefMod latent 模块（$TELA_MODELS/refmods/<name>.safetensors，v4/v5，兼容 ComfyUI-MiniMaxH3Mod）。后续 tela-gen 用 refmod 参数引用（0ms VAE 编码）。只加载 VAE（<4GB 显存）；显存紧张时先 tela-free",
+  "category": "video",
+  "language": "python",
+  "inputs": [],
+  "outputs": [
+    {
+      "name": "refmod",
+      "type": "string",
+      "description": "RefMod 名（传给 tela-gen 的 refmod 参数）"
+    },
+    {
+      "name": "path",
+      "type": "string",
+      "description": "落盘路径 $TELA_MODELS/refmods/<name>.safetensors"
+    }
+  ],
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": true,
+      "description": "推理服务地址"
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "description": "Studio 宿主机侧可达地址（留空同 service_url）"
+    },
+    {
+      "name": "name",
+      "type": "string",
+      "required": true,
+      "description": "输出 RefMod 名（[A-Za-z0-9_.-]{1,80}，写入 $TELA_MODELS/refmods/<name>.safetensors；供 tela-gen 的 refmod 参数引用）"
+    },
+    {
+      "name": "image",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "主参考图对象 ID（LoadImage.image 等）"
+    },
+    {
+      "name": "image_refs",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "补充参考图对象 ID，逗号分隔"
+    },
+    {
+      "name": "video",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "参考视频对象 ID（LoadVideo.video；预编码视频 latent）"
+    },
+    {
+      "name": "audio",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "声音参考对象 ID（LoadAudio.audio；音色参考，编进 v5 bundle）"
+    },
+    {
+      "name": "mask_image",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "可选前景 mask 图对象 ID（白=保留锐利/黑=弱化背景；纯 RGB 无修饰符）"
+    },
+    {
+      "name": "ref_mp",
+      "type": "float",
+      "default": 1.0,
+      "description": "参考目标分辨率 MP（每项 --ref 后缀 :<mp>mp；0=不传尺寸，改用 size 参数）"
+    },
+    {
+      "name": "size",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "默认参考分辨率（WxH 或 Xmp；空=不设；设置后覆盖 ref_mp 后缀）"
+    },
+    {
+      "name": "concept",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "概念类型标签：character | style | object | voice | generic（空=自动）"
+    },
+    {
+      "name": "description",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "嵌入 metadata 的角色/参考描述"
+    },
+    {
+      "name": "retention",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "保留强度：0~1 或预设 fully_preserved(1.0) / partially_preserved(0.7) / attribute_transfer(0.4) / weak_reference(0.15)"
+    },
+    {
+      "name": "dtype",
+      "type": "string",
+      "default": "bf16",
+      "description": "latent 存储精度：f32 | f16 | bf16（bf16 体积最小）"
+    },
+    {
+      "name": "frames",
+      "type": "integer",
+      "default": 0,
+      "description": "视频参考最大帧数（0=全部）"
+    },
+    {
+      "name": "max_seconds",
+      "type": "float",
+      "default": 30.0,
+      "description": "音频参考最大秒数（默认 30）"
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "default": 900,
+      "description": "job 超时秒数"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "default": 5,
+      "description": "轮询间隔秒数"
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "description": "推理服务访问令牌"
+    }
+  ],
+  "executor": {
+    "supportedTypes": [
+      "local",
+      "docker"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "server_op.py"
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": 500,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2",
+  "timeout": 1000,
+  "author": "flowx-team",
+  "icon": "🧬",
+  "tags": [
+    "video",
+    "inference",
+    "minimax-h3",
+    "tela"
+  ]
+}

@@ -1,8 +1,9 @@
-"""tela-gen：tela render 渲染节点（参考图/驱动视频/音频 → mp4/png）。
+"""tela-gen：tela 生成节点（参考图/驱动视频/音频 → 视频或静图）。
 
-算子 tela.gen 在服务端做对象→文件物化、POST /render、产物入库；本节点透传
-参数并把媒体引用（image/guide/audio 对象 id）转成服务端对象引用。
-可选输入有值才放进 inputs（服务端未提供的 input 落到算子 Python 默认值）。
+算子 tela.gen 在服务端走 tela v0.5.21 的 `/v1/videos`（异步 + progress）
+或 `/v1/images/generations`（静图）接口；本节点透传参数并把媒体引用
+（image/guide/audio/extend_video/dub_video/control_* 对象 id）转成服务端
+对象引用。可选输入有值才放进 inputs（服务端未提供的 input 落到算子默认）。
 """
 import time
 
@@ -35,14 +36,21 @@ def main():
         "crf": param("crf", 16, int),
         "render_timeout": param("render_timeout", 3600, int),
     }
-    for key in ("image", "guide", "audio"):  # 对象引用：有值才传
+    for key in ("image", "guide", "audio", "extend_video", "dub_video",
+                "control_video", "control_image"):  # 对象引用：有值才传
         v = _opt(key)
         if v is not None:
             inputs[key] = ref(v)
     for key, cast in (("image_refs", str), ("sampler", str), ("steps", int),
                       ("shift", str), ("audio_mode", str),
                       ("window_frames", int), ("window_overlap", int),
-                      ("window_blend", str), ("extra_options", str)):
+                      ("window_blend", str), ("extra_options", str),
+                      ("extend_spec", str), ("controlnet", str),
+                      ("upscaler", str), ("latent_upscaler", str),
+                      ("guidance", str), ("slg", str), ("refmod", str),
+                      ("ref_size", str), ("ref_window", str),
+                      ("prompt_only", int), ("guide_size", str),
+                      ("guide_window", str)):
         v = _opt(key)
         if v is not None:
             inputs[key] = cast(v)
@@ -51,15 +59,20 @@ def main():
           f"seed={inputs['seed']} sampler={inputs.get('sampler', '(lcm)')} "
           f"refs: image={'Y' if 'image' in inputs else 'N'} "
           f"guide={'Y' if 'guide' in inputs else 'N'} "
-          f"audio={'Y' if 'audio' in inputs else 'N'}", flush=True)
+          f"audio={'Y' if 'audio' in inputs else 'N'} "
+          f"extend={'Y' if 'extend_video' in inputs else 'N'} "
+          f"dub={'Y' if 'dub_video' in inputs else 'N'} "
+          f"control={'Y' if 'controlnet' in inputs else 'N'}",
+          flush=True)
     # ⚠ 2026-12-12 实证（exec 2355 噪音事件）：tela 无条件音频生成全坏
     # （0.4.11~0.5.19 全版本复现，产出高频嘶声），有参考音轨才正常。
+    # 实际默认由服务端算子按 guide 是否有音轨解析（有→forced，无→generate）。
     _am = str(inputs.get("audio_mode", "") or "").strip()
-    _eff_gen = (_am == "generate") or (not _am and "audio" not in inputs)
-    if _eff_gen and "audio" not in inputs and "guide" not in inputs:
-        print("[tela-gen] ⚠ audio=generate 且无音频参考：tela 无条件音频生"
-              "成会产出嘶声噪声（上游引擎限制）。建议 audio_mode=forced 给音"
-              "频参考 / none 后期配音 / 改用 minimax-h3 节点栈", flush=True)
+    if _am == "generate" and "audio" not in inputs:
+        print("[tela-gen] ⚠ audio_mode=generate 且无音频参考：tela 无条件音"
+              "频生成会产出嘶声噪声（上游引擎限制）。建议 audio_mode=forced "
+              "给音频参考 / none 后期配音 / 改用 minimax-h3 节点栈",
+              flush=True)
 
     t0 = time.time()
     jid = submit_job(url, {"name": "tela.gen", "inputs": inputs}, tok)

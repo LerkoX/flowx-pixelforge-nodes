@@ -2,7 +2,7 @@
   "name": "tela-gen",
   "version": "1.0.0",
   "displayName": "tela 生成（H3）",
-  "description": "tela render：参考图/驱动视频/音频参考 → POST /render → mp4/png 入库。refs 顺序即语义（<Picture 1..N> → <Video 1> → <Audio 1>）。需先跑 tela-load（serve 就绪）。T2V/Ref2VA/FL2V/静图全模态；长视频用 window_* 参数",
+  "description": "tela 生成（H3，走 /v1/videos 异步 + 进度上报；静图走 /v1/images）。refs 顺序即语义（<Picture 1..N> → <Video 1> → <Audio 1>，结构化 size/window/prompt_only）。支持 T2V/Ref2VA/FL2V/静图/首尾帧；新增 extend 续接 / dub 配音 / Fun ControlNet-Union v2 / 链式 upscaler / latent upscaler / guidance+slg / refmod 预编码参考。需先跑 tela-load",
   "category": "video",
   "language": "python",
   "inputs": [],
@@ -199,6 +199,103 @@
       "type": "integer",
       "default": 5,
       "description": "轮询间隔秒数"
+    },
+    {
+      "name": "extend_video",
+      "type": "string",
+      "required": false,
+      "description": "续接源视频对象 ID（LoadVideo.video，对应 --extend <clip>）：无缝续接视频+音频（输出总帧数由 frames 指定，如 124；源片锁定初始 5+17k 帧）。需 ≥5 帧视频；与 dub_video/control 互斥（见 tela 硬约束）"
+    },
+    {
+      "name": "extend_spec",
+      "type": "string",
+      "required": false,
+      "description": "--extend 修饰符（冒号分隔，可省首冒号）：如 '39'（最多锚 39 帧）、'at=-22'（锚在结尾）、'soft'（软条件，支持任意帧与 --canvas）、'no-audio'（跳过源音轨）"
+    },
+    {
+      "name": "dub_video",
+      "type": "string",
+      "required": false,
+      "description": "待配音视频对象 ID（LoadVideo.video，对应 --dub）：锁 100% 源视频 latent、只生成同步音轨并 -c:v copy 无损重封装（视频流像素级不变）。audio_mode 空=引擎默认 generate；与 extend/control/upscaler/window 等互斥"
+    },
+    {
+      "name": "control_video",
+      "type": "string",
+      "required": false,
+      "description": "ControlNet 控制视频对象 ID（depth/pose/canny 预处理视频，自动 fit_cover 到输出画幅并末帧钳制）；需同时给 controlnet"
+    },
+    {
+      "name": "control_image",
+      "type": "string",
+      "required": false,
+      "description": "ControlNet 控制图片对象 ID（静图结构控制，整段保持）；需同时给 controlnet。与 control_video 二选一"
+    },
+    {
+      "name": "controlnet",
+      "type": "string",
+      "required": false,
+      "description": "Fun ControlNet-Union v2 规格 `<文件名>[:strength[:start[:end]]]`（默认 1.0:0.0:1.0，如 minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot.safetensors:1.0:0.0:0.75）。需 model_patches/ 权重 + H3 INT8/BF16 模型；不支持 w4a8 int4；与 canvas/mask/facefix/window/cache 互斥"
+    },
+    {
+      "name": "upscaler",
+      "type": "string",
+      "required": false,
+      "description": "链式像素超分（生成完成后自动释放 DiT 再超分，保留 FPS 与音轨）：relayvsr:x2 / relayvsr:x4 / relayvsr:detail=0.85 / seedvr2:x2 / seedvr2-7b:x2。需 upscale_models/ 权重"
+    },
+    {
+      "name": "latent_upscaler",
+      "type": "string",
+      "required": false,
+      "description": "Latent 空间提升 `<file>[:S1+S2][:denoise=d][:size=WxH|xN]`：split（如 :6+2:size=1920x1088，需 --steps=S1+S2，不支持 window）、refine（:denoise=0.5:size=...，支持 window）、只 lift（:size=...）。需 latent_upscale_models/ 权重"
+    },
+    {
+      "name": "guidance",
+      "type": "string",
+      "required": false,
+      "description": "可组合 guidance（undistilled base H3，需 cfg>1.0 且不能 window）：zero-star[:zero-init] / apg[:eta[:norm_thresh[:momentum]]] / tcfg / norm=<strength>[:pre|:post] 逗号组合；off 清空"
+    },
+    {
+      "name": "slg",
+      "type": "string",
+      "required": false,
+      "description": "SLG 跳层引导 `<blocks>[:scale=<f>][:range=<a..b>][:rescale=<0..1>]`（默认 scale=3.0 range=0.01..0.15 rescale=0.0；off/none 关闭；不兼容 controlnet）"
+    },
+    {
+      "name": "refmod",
+      "type": "string",
+      "required": false,
+      "description": "预编码 RefMod 引用（逗号分隔 name[:strength[:copies]]，如 hero:1.0:1,voice:0.9）；RefMod 由 tela-refmod 节点预编码产出（$TELA_MODELS/refmods/<name>.safetensors），0ms VAE 编码，可与 raw 参考叠加"
+    },
+    {
+      "name": "ref_size",
+      "type": "string",
+      "required": false,
+      "description": "覆盖图片 refs 的分辨率修饰（0.92mp / 640x768 / match / max）；空=用 ref_mp。match/max 对齐 ComfyUI ref_image_size 语义"
+    },
+    {
+      "name": "ref_window",
+      "type": "string",
+      "required": false,
+      "description": "图片 refs 的窗口作用域（0 / 0-2 / 0,2，对应 :w 后缀）：长视频分窗生成时限定该参考只作用于指定窗"
+    },
+    {
+      "name": "prompt_only",
+      "type": "integer",
+      "required": false,
+      "description": "1=图片 refs 仅作 prompt-only 语义参考（不进 VAE 外观，对应 :prompt 后缀）；0=正常视觉参考",
+      "default": "0"
+    },
+    {
+      "name": "guide_size",
+      "type": "string",
+      "required": false,
+      "description": "驱动视频 ref 的分辨率（如 0.28mp，参考图用 ref_mp 的同款写法）；空=不降采样"
+    },
+    {
+      "name": "guide_window",
+      "type": "string",
+      "required": false,
+      "description": "驱动视频 ref 的窗口作用域（0 / 0-2 / 0,2）；长视频分窗时限定驱动视频只作用于指定窗"
     }
   ],
   "executor": {

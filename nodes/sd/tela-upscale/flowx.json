@@ -1,0 +1,142 @@
+{
+  "name": "tela-upscale",
+  "version": "1.0.0",
+  "displayName": "tela 超分（RelayVSR/SeedVR2）",
+  "description": "tela standalone 超分（RelayVSR 2D/3D x2/x4 或 SeedVR2 3B/7B x2）：video 或 image 输入 → 超分输出，保留原 FPS 与音轨（视频）。走 /v1/videos 异步 + 进度；需 upscale_models 权重（与 FlashVSR 对比：73帧 2x 约 3s）",
+  "category": "video",
+  "language": "python",
+  "inputs": [],
+  "outputs": [
+    {
+      "name": "video",
+      "type": "VIDEO",
+      "description": "超分后视频（video 输入时输出）"
+    },
+    {
+      "name": "image",
+      "type": "IMAGE",
+      "description": "超分后图片（image 输入时输出）"
+    },
+    {
+      "name": "frames",
+      "type": "int",
+      "description": "帧数"
+    },
+    {
+      "name": "width",
+      "type": "int",
+      "description": "帧宽"
+    },
+    {
+      "name": "height",
+      "type": "int",
+      "description": "帧高"
+    },
+    {
+      "name": "wall_s",
+      "type": "float",
+      "description": "tela 端耗时（秒）"
+    }
+  ],
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": true,
+      "description": "推理服务地址"
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "description": "Studio 宿主机侧可达地址（留空同 service_url）"
+    },
+    {
+      "name": "video",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "待超分视频对象 ID（LoadVideo.video）；与 image 二选一"
+    },
+    {
+      "name": "image",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "待超分图片对象 ID（LoadImage.image 等）；与 video 二选一"
+    },
+    {
+      "name": "upscaler",
+      "type": "string",
+      "default": "relayvsr:x2",
+      "description": "超分规格：relayvsr[:x2][:detail=0.85][:interval=15][:seed=n] / relayvsr:x4 / seedvr2[:x2] / seedvr2-7b[:x2][:quant=bf16]（需 $TELA_MODELS/upscale_models 权重）"
+    },
+    {
+      "name": "crf",
+      "type": "integer",
+      "default": 16,
+      "description": "H.264 CRF（0 无损 ~ 51 低质量；仅视频输出）"
+    },
+    {
+      "name": "extra_options",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "追加 options key=value，逗号分隔"
+    },
+    {
+      "name": "render_timeout",
+      "type": "integer",
+      "default": 1800,
+      "description": "render HTTP 超时秒数"
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "default": 900,
+      "description": "job 超时秒数"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "default": 5,
+      "description": "轮询间隔秒数"
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "description": "推理服务访问令牌"
+    }
+  ],
+  "executor": {
+    "supportedTypes": [
+      "local",
+      "docker"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "server_op.py"
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": 360,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2",
+  "timeout": 2000,
+  "author": "flowx-team",
+  "icon": "🔍",
+  "tags": [
+    "video",
+    "inference",
+    "minimax-h3",
+    "tela"
+  ]
+}

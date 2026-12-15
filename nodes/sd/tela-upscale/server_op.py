@@ -77,7 +77,7 @@ import urllib.request
 
 # --- F1 族版本化（dev-plan §47）：算子身份 = 实现内容 ------------------------
 # OP_VERSION 由 nodes/_tools/sync-common.py 依本文件内容自动改写（幂等），禁止手改。
-OP_VERSION = "d6076c01f78a"
+OP_VERSION = "f3a9a7d258fd"
 OP_FAMILY = "tela"  # 必须等于本文件 stem（gate J 校验）
 
 
@@ -174,6 +174,12 @@ def _http_call(method, url, payload=None, timeout=60, raw=False):
             return e.code, json.loads(body.decode())
         except ValueError:
             return e.code, body.decode(errors="replace")
+    except OSError as e:
+        # 连接被拒绝/超时（服务未起/正在重启）：返回 status=0，由调用方决定
+        # 重试或报错。⚠ 健康探测 _health 依赖此路径返回 None 而不是抛异常
+        # （0.5.21 首次真机 tela-load 踩坑：spawn 前探测端口未监听直接抛
+        #  URLError → 整个 tela.load job 失败）。
+        return 0, str(e)
 
 
 def _err_text(status, body):
@@ -438,6 +444,33 @@ def _ffprobe_fps(path, default=24.0):
     except (OSError, ValueError, subprocess.TimeoutExpired):
         pass
     return default
+
+
+def _ffprobe_video_meta(path, default_fps=24.0):
+    """(fps, num_frames, width, height)：ffprobe 读视频元数据（失败回落默认）。"""
+    fps = _ffprobe_fps(path, default_fps)
+    nframes = w = h = 0
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=nb_frames,width,height",
+             "-of", "default=nw=1", str(path)],
+            capture_output=True, text=True, timeout=60)
+        for ln in (r.stdout or "").splitlines():
+            if "=" not in ln:
+                continue
+            k, _, v = ln.partition("=")
+            if not v.strip().isdigit():
+                continue
+            if k == "nb_frames":
+                nframes = int(v)
+            elif k == "width":
+                w = int(v)
+            elif k == "height":
+                h = int(v)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return fps, nframes, w, h
 
 
 def _has_audio_stream(path):
@@ -1249,17 +1282,20 @@ def register(registry):
                 "render_timeout": "INT"},
         outputs={"video": "VIDEO", "image": "IMAGE", "frames": "INT",
                  "width": "INT", "height": "INT", "wall_s": "FLOAT"},
-        description="tela standalone 超分（/v1/videos 或 /v1/images/"
-                    "generations，无 prompt/checkpoint）：upscaler 规格如 "
-                    "relayvsr[:x2][:detail=0.85][:interval=15] / "
-                    "relayvsr:x4 / seedvr2[:x2] / seedvr2-7b[:x2][:quant=bf16]"
-                    "（需 $TELA_MODELS/upscale_models 权重）。video 或 image "
-                    "二选一；保留原 FPS 与音轨（视频）")
+        description="tela standalone 超分（CLI 子进程 `tela render -i <in> "
+                    "--upscaler <spec> -o <out>`，独立进程不受 serve 的启动 "
+                    "LoRA/量化选项污染）：upscaler 规格如 relayvsr[:x2]"
+                    "[:detail=0.85][:interval=15] / relayvsr:x4 / seedvr2[:x2] "
+                    "/ seedvr2-7b[:x2][:quant=bf16]（需 $TELA_MODELS/"
+                    "upscale_models 权重）。video 或 image 二选一；保留原 "
+                    "FPS 与音轨（视频）。⚠ 与 H3 sidecar 同卡时先 tela-free "
+                    "腾显存（HTTP standalone upscaler 会被 serve 启动 LoRA "
+                    "顶出 `--lora is not supported`，故走 CLI）")
     def _op_upscale(video=None, image=None, upscaler="relayvsr:x2",
                     crf=16, extra_options="", render_timeout=1800):
         t0 = time.time()
         job = _current_job()
-        _progress(job, 0, 100)
+        _progress(job, 0, 2)
         if video is not None and image is not None:
             raise ValueError("tela.upscale: video 与 image 只能二选一")
         if video is None and image is None:
@@ -1267,48 +1303,54 @@ def register(registry):
         spec = str(upscaler or "").strip()
         if not spec:
             raise ValueError("tela.upscale: upscaler 规格不能为空")
+        if not os.path.exists(TELA_BIN):
+            raise FileNotFoundError(f"tela.upscale: 未找到 tela 二进制 {TELA_BIN}")
         work = _new_work("upscale")
         tmp_files = []
         try:
-            opts = _split_extra_options(extra_options)
+            cmd = [TELA_BIN, "render"]
             if video is not None:
                 vpath = _video_path(video)
-                payload = {"refs": [vpath], "upscaler": spec}
-                if 0 <= int(crf) <= 51:
-                    payload["crf"] = int(crf)
-                if opts:
-                    payload["options"] = opts
                 out_path = os.path.join(work, "out.mp4")
-                print(f"[tela] 超分视频 → /v1/videos upscaler={spec} "
-                      f"input={vpath}", flush=True)
-                final = _v1_video_render(_port(), payload, out_path,
-                                         job=job,
-                                         timeout=int(render_timeout))
-                r_frames, r_w, r_h, wall_s = _job_dims(final)
-                _progress(job, 100, 100)
-                print(f"[tela] 超分视频 ok: {r_frames}帧 {r_w}x{r_h} "
-                      f"wall={wall_s}s total={time.time()-t0:.1f}s",
+                cmd += ["-i", vpath, "--upscaler", spec, "-o", out_path]
+                if 0 <= int(crf) <= 51:
+                    cmd += ["--crf", str(int(crf))]
+                kind = "video"
+            else:
+                ipaths = _materialize_images(work, [image], tmp_files,
+                                             prefix="in")
+                out_path = os.path.join(work, "out.png")
+                cmd += ["-i", ipaths[0], "--upscaler", spec, "-o", out_path]
+                kind = "image"
+            for kv in _split_extra_options(extra_options):
+                cmd.append("--" + kv)
+            env = dict(os.environ)
+            env["TELA_MODELS"] = TELA_MODELS
+            _progress(job, 1, 2)
+            print(f"[tela] 超分{kind} → CLI: {' '.join(cmd)}", flush=True)
+            r = subprocess.run(cmd, capture_output=True, text=True,
+                               timeout=max(30, int(render_timeout)), env=env)
+            out = ((r.stdout or "") + (r.stderr or "")).strip()
+            if out:
+                print("[tela.upscale] " + "\n".join(out.splitlines()[-8:]),
                       flush=True)
-                return {"video": _out_video_dict(out_path, r_frames),
-                        "image": None, "frames": r_frames, "width": r_w,
-                        "height": r_h, "wall_s": wall_s}
-            ipaths = _materialize_images(work, [image], tmp_files,
-                                         prefix="in")
-            payload = {"_endpoint": "generations", "refs": [ipaths[0]],
-                       "upscaler": spec}
-            if opts:
-                payload["options"] = opts
-            out_path = os.path.join(work, "out.png")
-            print(f"[tela] 超分图片 → /v1/images/generations "
-                  f"upscaler={spec}", flush=True)
-            w, h = _v1_image_render(_port(), payload, out_path, job=job,
-                                    timeout=int(render_timeout))
+            if r.returncode != 0 or not os.path.isfile(out_path):
+                raise RuntimeError(
+                    f"tela.upscale: 子命令失败 rc={r.returncode}: "
+                    f"{out[-600:]}")
+            wall_s = round(time.time() - t0, 1)
+            _progress(job, 2, 2)
+            if kind == "video":
+                fps, nframes, w, h = _ffprobe_video_meta(out_path)
+                print(f"[tela] 超分视频 ok: {nframes}帧 {w}x{h} fps={fps} "
+                      f"total={wall_s}s", flush=True)
+                return {"video": {"path": out_path, "fps": fps,
+                                  "num_frames": nframes},
+                        "image": None, "frames": nframes, "width": w,
+                        "height": h, "wall_s": wall_s}
             from PIL import Image
             img = Image.open(out_path).convert("RGB")
-            if not w or not h:
-                w, h = img.size
-            _progress(job, 2, 2)
-            wall_s = round(time.time() - t0, 1)
+            w, h = img.size
             print(f"[tela] 超分图片 ok: {w}x{h} total={wall_s}s",
                   flush=True)
             return {"video": None, "image": img, "frames": 1,

@@ -18,12 +18,13 @@ def main():
 
     ensure_plugin(url, "minimax.h3.sample", tok=tok)
 
+    preview_every = param("preview_every", 1, int)
     inputs = {
         "model": ref(param("model_ref")),
         "num_frames": param("num_frames", 125, int),
         "seed": param("seed", -1, int),
         "steps": param("steps", 5, int),
-        "preview_every": 0,
+        "preview_every": preview_every,
     }
     cond_id = param("cond", "")
     if not cond_id:
@@ -123,11 +124,25 @@ def main():
     t0 = time.time()
     jid = submit_job(url, {"name": "minimax.h3.sample", "inputs": inputs}, tok)
     emit_preview(f"{pbase}/preview/{jid}", 0.0, tok, base=pbase, job_id=jid)
-    print(f"[minimax-h3-sample] job={jid} submitted", flush=True)
+    print(f"[minimax-h3-sample] job={jid} submitted"
+          + (f" preview_every={preview_every}" if preview_every > 0 else ""),
+          flush=True)
+
+    def on_poll(view):
+        # 进度/进度卡片刷新（同 video-gen）：服务端每步 set_progress +
+        # PreviewBuffer 写卡片，这里把最新进度经 FLOWX_PREVIEW 推给画布。
+        if preview_every <= 0:
+            return
+        p = view.get("progress") or {}
+        cur, tot = p.get("current", 0), p.get("total", 0)
+        if cur > 0 and tot > 0:
+            emit_preview(f"{pbase}/preview/{jid}", cur / tot, tok,
+                         base=pbase, job_id=jid)
 
     result = wait_job(url, jid, tok,
                       timeout=param("job_timeout", 7200, int),
-                      poll=param("poll_interval", 5, int))
+                      poll=param("poll_interval", 5, int),
+                      on_poll=on_poll)
     outs = result["outputs"]
     seed = outs["seed"].get("value")
     latent_id = outs["latent"].get("id")

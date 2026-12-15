@@ -65,7 +65,7 @@ Comfy-Org 发布时已固定，ComfyUI 原生即此路径）；
 同 seed 逐字节一致验证，只能用 PSNR + 人眼 + 锐度/闪烁对比。
 """
 
-OP_VERSION = "23c839ae7ad0"
+OP_VERSION = "7a5bcf389a07"
 OP_FAMILY = "minimax_h3"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -3631,6 +3631,71 @@ def _sched_value(ctx, step_i):
     return soft0 + (1.0 - soft0) * frac
 
 
+class _H3ProgressHook:
+    """采样进度 + 进度卡片预览：包装 MiniMaxH3DenoiseLoopWrapper.loop_step。
+
+    与 video.sample 的 preview_cb 同口径（画布体验对齐 video-gen）：
+    每步结束 `job.set_progress(cur, total)`；preview_every>0 时把
+    `preview.progress_card`（纯渲染进度卡片，零模型开销）写入 PreviewBuffer，
+    画布经节点 stdout 的 FLOWX_PREVIEW 地址拉取 /preview/{job_id}。
+    H3 视频 latent 是 3D 联合音视频 packed 序列，无法廉价投影成图（同
+    video.sample 结论），故用进度卡片。
+
+    进度口径：total = steps + 2 —— 0=prepare（inpaint/img2img/guide 准备）、
+    1=准备完成（进入 pipe 内部 encode）、2..=denoise 步（step i → 2+i）、
+    total=采样收尾（_op_sample 置满）。
+
+    与 _InpaintHook / _FunControlHook 的叠加：三者都 patch 同一个
+    loop_step。本 hook 保存安装时的 cls.loop_step（可能是被别的 hook 包装过的
+    版本）并在 restore 时恢复；用法 = 在外层先装后卸（try/finally LIFO），
+    内层 hook 的 install/restore 不受影响。
+    """
+
+    def __init__(self, total, base=1, preview_every=0):
+        self.total = max(1, int(total))
+        self.base = int(base)   # denoise 首步进度点 = base + i + 1
+        self.every = int(preview_every or 0)
+        self._cls = None
+        self._orig = None
+
+    def install(self):
+        from diffusers.modular_pipelines.minimax_h3.denoise import (
+            MiniMaxH3DenoiseLoopWrapper)
+        self._cls = MiniMaxH3DenoiseLoopWrapper
+        self._orig = self._cls.loop_step
+        hook = self
+        orig = self._orig
+
+        def patched(loop_self, components, block_state, i, t):
+            out = orig(loop_self, components, block_state, i=i, t=t)
+            try:
+                hook._report(i)
+            except Exception as e:  # 进度/预览失败绝不影响采样
+                print(f"[minimax-h3] progress hook 上报失败（忽略）: {e}",
+                      flush=True)
+            return out
+
+        self._cls.loop_step = patched
+        return self
+
+    def _report(self, i):
+        job = execution.current()
+        if job is None:
+            return  # 同步 /op 调用无 job 上下文：不录进度/预览
+        cur = min(self.total, self.base + int(i) + 1)
+        job.set_progress(cur, self.total)
+        if self.every > 0:
+            steps_total = max(1, self.total - self.base)
+            rec = preview.recorder_for(job.id, self.every)
+            if rec.want(int(i), steps_total):
+                rec.push_pil(preview.progress_card(cur, self.total),
+                             cur / max(1, self.total))
+
+    def restore(self):
+        if self._cls is not None and self._orig is not None:
+            self._cls.loop_step = self._orig
+
+
 class _InpaintHook:
     """MiniMaxH3DenoiseLoopWrapper.loop_step 的 monkeypatch 混合器。"""
 
@@ -4822,7 +4887,8 @@ def register(registry):
                      inpaint_latent=None, ref_short_edge=0,
                      img2img_upscale=0.0, img2img_upscale_tier=2,
                      control_video=None, fun_control=None,
-                     fun_strength=1.0, fun_start=0.0, fun_end=1.0):
+                     fun_strength=1.0, fun_start=0.0, fun_end=1.0,
+                     preview_every=0):
         """采样公共体（gen/sample 共享）：ref 校验 → inpaint 准备 → 帧数对齐
         → pipe 执行（er_sde / inpaint hook）→ 返回 (out, seed, aligned)。"""
         import random
@@ -5051,8 +5117,9 @@ def register(registry):
                 kwargs["height"], kwargs["width"] = g_h, g_w
 
         job = execution.current()
+        total_pg = int(steps) + 2  # 细粒度：prepare / encode 完成 / denoise 步
         if job is not None:
-            job.set_progress(0, 3)  # 粗粒度阶段：encode/denoise/decode
+            job.set_progress(0, total_pg)
 
         if execution.check_cancelled is not None:
             execution.check_cancelled()
@@ -5064,7 +5131,13 @@ def register(registry):
             anc = _install_ancestral_step(pipe, eta=float(eta))
             print(f"[minimax-h3] sampler=er_sde eta={float(eta):g}（视频路，"
                   f"音频保持确定性）", flush=True)
+        _phook = None
         try:
+            if job is not None:
+                job.set_progress(1, total_pg)  # 准备完成：进入 pipe 内部 encode
+                _phook = _H3ProgressHook(
+                    total_pg, base=1,
+                    preview_every=int(preview_every or 0)).install()
             if img2img_ctx is not None:
                 _restore_ts = _install_img2img_truncate(
                     pipe, img2img_ctx, float(inpaint_soft), num_steps=int(steps))
@@ -5092,6 +5165,8 @@ def register(registry):
                   + _tb.format_exc(), flush=True)
             raise
         finally:
+            if _phook is not None:
+                _phook.restore()  # 外层先装后卸（内层 hook 已在各自 finally 恢复）
             if anc is not None:
                 anc[0].step = anc[1]  # 恢复确定性 scheduler.step
             if guides is not None:
@@ -5679,7 +5754,8 @@ def register(registry):
                     control_video=control_video,
                     fun_control=_fun_control,
                     fun_strength=_fun_strength,
-                    fun_start=_fun_start, fun_end=_fun_end)
+                    fun_start=_fun_start, fun_end=_fun_end,
+                    preview_every=preview_every)
         finally:
             restore()
 
@@ -5687,7 +5763,7 @@ def register(registry):
         alat = out["audio_latents"].detach().cpu()
         job = execution.current()
         if job is not None:
-            job.set_progress(3, 3)
+            job.set_progress(int(steps) + 2, int(steps) + 2)
         latent_obj = {
             "kind": "h3_latent",
             "latents": lat,
@@ -5727,8 +5803,21 @@ def register(registry):
                 "cuda" if torch.cuda.is_available() else "cpu")
         t0 = time.time()
         job = execution.current()
-        if job is not None:
-            job.set_progress(0, 2)
+
+        def _prog(cur_i, tot_i):
+            """decode 阶段进度 + 进度卡片（与 sample 同款画布反馈）。"""
+            if job is None:
+                return
+            job.set_progress(cur_i, tot_i)
+            try:
+                preview.recorder_for(job.id, 1).push_pil(
+                    preview.progress_card(cur_i, tot_i),
+                    cur_i / max(1, tot_i))
+            except Exception as e:
+                print(f"[minimax-h3] decode 进度卡片失败（忽略）: {e}",
+                      flush=True)
+
+        _prog(0, 2)
 
         # 视频解码（= MiniMaxH3VideoDecodeStep 逐行口径）：
         # 反归一化 → vae.decode → ImageNet 反归一化 → postprocess
@@ -5744,8 +5833,7 @@ def register(registry):
             video = (video.float() * ps + pm).clamp(0, 1)
             frames_b = pipe.video_processor.postprocess_video(
                 video, output_type="pil")
-            if job is not None:
-                job.set_progress(1, 2)
+            _prog(1, 2)
             # 音频解码（= MiniMaxH3AudioDecodeStep 逐行口径）：
             # 反归一化 → audio_vae.decode → (2,1,N) permute
             alat = latent["audio_latents"].to(device)
@@ -5759,8 +5847,7 @@ def register(registry):
         sr = int(getattr(pipe, "audio_sampling_rate", 32000) or 32000)
         frames = frames_b[0] if isinstance(frames_b, (list, tuple)) and \
             frames_b and isinstance(frames_b[0], (list, tuple)) else frames_b
-        if job is not None:
-            job.set_progress(2, 2)
+        _prog(2, 2)
         video_obj = {"frames": list(frames), "fps": H3_FPS,
                      "audio": audio, "sample_rate": sr}
         print(f"[minimax-h3] decode done in {time.time()-t0:.1f}s "

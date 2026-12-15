@@ -33,9 +33,18 @@ def main():
     emit_preview(f"{pbase}/preview/{jid}", 0.0, tok, base=pbase, job_id=jid)
     print(f"[minimax-h3-decode] job={jid} submitted", flush=True)
 
+    def on_poll(view):
+        # 解码阶段进度/进度卡片（服务端 _prog 写入 PreviewBuffer）
+        p = view.get("progress") or {}
+        cur, tot = p.get("current", 0), p.get("total", 0)
+        if cur > 0 and tot > 0:
+            emit_preview(f"{pbase}/preview/{jid}", cur / tot, tok,
+                         base=pbase, job_id=jid)
+
     result = wait_job(url, jid, tok,
                       timeout=param("job_timeout", 1800, int),
-                      poll=param("poll_interval", 3, int))
+                      poll=param("poll_interval", 3, int),
+                      on_poll=on_poll)
     outs = result["outputs"]
     seed = outs["seed"].get("value")
     video_id = outs["video"].get("id")

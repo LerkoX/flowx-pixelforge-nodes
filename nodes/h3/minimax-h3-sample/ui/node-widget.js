@@ -4065,6 +4065,7 @@ const WIDGET_SPEC = {
     { key: 'width', label: '画布宽（0=默认，竖屏填 768）', kind: 'text', default: 0 },
     { key: 'steps', label: '采样步数（turbo-4step LoRA 填 5 = 4 次评估）', kind: 'slider', min: 2, max: 60, step: 1, default: 5 },
     { key: 'seed', label: '随机种子（seed）', kind: 'text', default: -1 },
+    { key: 'preview_every', label: '进度卡片预览（每 N 步，0=关）', kind: 'text', default: 1 },
     { key: 'sampler', label: '采样器（euler / er_sde）', kind: 'select', options: [{ value: 'euler', label: 'euler（确定性，默认）' }, { value: 'er_sde', label: 'er_sde（ancestral 随机搅动）' }], default: 'euler', advanced: true },
     { key: 'job_timeout', label: 'job_timeout（秒）', kind: 'text', default: 7200, advanced: true },
     { key: 'service_token', label: 'service_token（可空）', kind: 'text', mono: true, advanced: true },

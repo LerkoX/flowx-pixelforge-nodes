@@ -326,6 +326,13 @@
       "default": -1
     },
     {
+      "name": "preview_every",
+      "type": "integer",
+      "description": "每 N 步录一次进度卡片帧（0=关闭）。采样/解码进度上报画布；帧留在推理服务 GET /preview/{job_id}，由 Studio 中转拉取给画布",
+      "required": false,
+      "default": 1
+    },
+    {
       "name": "service_token",
       "type": "string",
       "required": false,

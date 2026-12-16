@@ -117,6 +117,8 @@ OP_FAMILIES = {
     # MiniMax-H3-Image（图像版：T2I + 多图编辑，33.1B DiT 6 步 PDD 蒸馏）
     "minimax_h3_image.py": ["h3img-transformer-load", "h3img-te-load",
                             "h3img-vae-load", "h3img-pipe", "h3img-gen"],
+    # 本地 TTS（CosyVoice3，零云 API）：文本→语音
+    "local_tts.py": ["local-tts"],
     # 驱动视频规格修整（H3/Viggle 硬约束：17n+5 / 5~15s / 精确宽高比）
     "image_io.py": ["load-image"],
     "video_trim.py": ["video-trim"],

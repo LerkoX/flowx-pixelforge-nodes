@@ -1,0 +1,141 @@
+{
+  "name": "local-tts",
+  "version": "1.0.0",
+  "displayName": "本地 TTS（CosyVoice3）",
+  "description": "CosyVoice3 本地文本转语音（零云 API）：text→语音，zero_shot 用参考音色/prompt_text，支持 cross_lingual / instruct2；输出 wav 落盘 file_path + AUDIO 对象（32kHz 双声道，可直接接音频混音/视频后期）",
+  "category": "audio",
+  "icon": "🗣️",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "main.py",
+    "flowx_client.py",
+    "executor_base.py",
+    "server_op.py"
+  ],
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": true,
+      "description": "推理服务地址"
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "Studio 宿主机侧可达地址（留空同 service_url）"
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "service_token（可空）"
+    },
+    {
+      "name": "text",
+      "type": "string",
+      "required": true,
+      "description": "要合成的文本（对白/旁白）"
+    },
+    {
+      "name": "prompt_text",
+      "type": "string",
+      "required": false,
+      "default": "You are a helpful assistant.<|endofprompt|>希望你的声音自然清晰。",
+      "description": "zero_shot 的音色提示文本（<|endofprompt|> 后可写期望风格）；instruct2 时当指令文本"
+    },
+    {
+      "name": "reference_audio",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "参考音色本地路径（wav/mp3）；空=内置参考音色"
+    },
+    {
+      "name": "mode",
+      "type": "string",
+      "required": false,
+      "default": "zero_shot",
+      "description": "合成模式：zero_shot（默认，参考音色）/ cross_lingual（跨语种克隆）/ instruct2（指令控制）"
+    },
+    {
+      "name": "speed",
+      "type": "float",
+      "required": false,
+      "default": 1.0,
+      "description": "语速系数 0.5~2.0（默认 1.0，>1 更快）"
+    },
+    {
+      "name": "seed",
+      "type": "integer",
+      "required": false,
+      "default": -1,
+      "description": "随机种子（-1=随机；复现时固定）"
+    },
+    {
+      "name": "output_dir",
+      "type": "string",
+      "required": false,
+      "default": "/var/lib/flowx-inference/output/tts",
+      "description": "wav 落盘目录（服务端本地，audio-replace 需能读到；默认 /var/lib/flowx-inference/output/tts）"
+    },
+    {
+      "name": "filename_prefix",
+      "type": "string",
+      "required": false,
+      "default": "tts_",
+      "description": "产物文件名前缀（自动追加时间戳与 wav 后缀）"
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "required": false,
+      "default": 1800,
+      "description": "job 超时秒数"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "required": false,
+      "default": 5,
+      "description": "轮询间隔秒数"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "audio",
+      "type": "AUDIO",
+      "description": "音频对象 ID（32kHz 双声道）"
+    },
+    {
+      "name": "file_path",
+      "type": "string",
+      "description": "wav 落盘路径（供 audio-replace 使用）"
+    },
+    {
+      "name": "seconds",
+      "type": "float",
+      "description": "时长（秒）"
+    },
+    {
+      "name": "sample_rate",
+      "type": "int",
+      "description": "采样率"
+    }
+  ],
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2",
+  "mock": {
+    "enabled": true,
+    "entry": "mock.py"
+  }
+}

@@ -1,40 +1,81 @@
 """Local TTS 算子族：CosyVoice3 文本转语音（全本地，零云 API）。
 
-随节点包自注册（与 tela / h3img / wan 同款模式）。
+隔离运行设计（2026-12-18 复盘）：
+CosyVoice3 的 LLM/flow 依赖 transformers==4.51.3 + diffusers 0.29 +
+huggingface_hub<1，而主推理环境是 transformers 5.22 + diffusers 0.43
+（H3-Image/Qwen3VL 需要）——同环境混用会让 CosyVoice 产出全是爆破音/静音。
+因此本算子通过子进程调用独立 venv：
+  LOCAL_TTS_PYTHON（默认 /opt/cosyvoice-venv/bin/python，--system-site-packages
+  复用主环境 torch/torchaudio 等，仅覆写 transformers/diffusers/hub）
+  COSYVOICE_REPO（默认 /opt/cosyvoice）
+  LOCAL_TTS_MODEL_DIR（默认 /models/cosyvoice3）
+子进程脚本由本算子运行时写入临时文件（节点/插件自包含，无需 ssh 上传脚本），
+加载 AutoModel(fp16=False) 后把 llm/flow/hift 全部 .float()（bf16 权重 +
+float 输入会 dtype 冲突；fp16 autocast 会产出低幅爆破音），再跑官方推理。
 
-依赖（全部在推理服务本机，无需外网）：
-- 代码：COSYVOICE_REPO（默认 /opt/cosyvoice；sys.path 加 repo 根与
-  third_party/Matcha-TTS；仓库本身需已 git clone --recursive）
-- 权重：LOCAL_TTS_MODEL_DIR（默认 /models/cosyvoice3；结构同官方
-  Fun-CosyVoice3-0.5B：cosyvoice3.yaml / llm.pt / flow.pt / hift.pt /
-  campplus.onnx / speech_tokenizer_v3.onnx / CosyVoice-BlankEN）
-- 参考音色：reference_audio 本地路径（wav/mp3），空则用内置
-  <model_dir>/asset/zero_shot_prompt.wav
-- Python 侧需已装 cosyvoice 运行依赖（modelscope/hyperpyyaml/inflect/
-  pyworld/regex/openai-whisper/conformer/hydra-core/lightning/gdown/wget/
-  x-transformers/torchaudio/torchcodec 等；3080Ti 已装过一轮）
-
-算子：
-- tts.synthesize(text, prompt_text, reference_audio, mode, speed,
-  sample_rate, out_dir, filename_prefix, seed) → AUDIO + file_path +
-  seconds + sample_rate
-  mode: zero_shot（默认，用参考音色+prompt_text）/ cross_lingual /
-        instruct2（用 instruct 文本而非参考 prompt_text）
-  speed: 语速系数（官方 speed 参数，1.0 默认；>1 更快）
-  seed: 随机种子（<0 随机；需要可复现时固定）
+算子 tts.synthesize(text, prompt_text, reference_audio, mode, speed,
+sample_rate, out_dir, filename_prefix, seed, job_timeout, poll_interval)
+→ AUDIO + file_path + seconds + sample_rate。
 """
 
+import json
 import os
+import subprocess
+import sys
+import tempfile
 import time
 
-OP_VERSION = "aa57cd339f75"
+OP_VERSION = "a2433eec0940"
 OP_FAMILY = "local_tts"
 
 MODEL_DIR = os.environ.get("LOCAL_TTS_MODEL_DIR", "/models/cosyvoice3")
 REPO = os.environ.get("COSYVOICE_REPO", "/opt/cosyvoice")
+TTS_PYTHON = os.environ.get("LOCAL_TTS_PYTHON", "/opt/cosyvoice-venv/bin/python")
 
-_MODEL = None
-_MODEL_KEY = None
+# 独立 venv 子进程执行脚本（运行时写临时文件，避免依赖磁盘上的额外脚本）
+_CLI_SCRIPT = r'''
+import json, os, sys
+cfg = json.loads(open(sys.argv[1], encoding="utf-8").read())
+repo = cfg["repo"].rstrip("/")
+for p in (repo, os.path.join(repo, "third_party", "Matcha-TTS")):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+import torch
+from cosyvoice.cli.cosyvoice import AutoModel
+m = AutoModel(model_dir=cfg["model_dir"], fp16=False)
+# bf16 checkpoint + float input -> dtype mismatch；统一 float32 推理（~2GB 显存）
+m.model.llm.float()
+m.model.flow.float()
+m.model.hift.float()
+seed = int(cfg.get("seed", -1))
+if seed >= 0:
+    torch.manual_seed(seed)
+mode = cfg.get("mode", "zero_shot")
+text = cfg["text"]
+pt = cfg["prompt_text"]
+ref = cfg["reference_audio"]
+speed = float(cfg.get("speed", 1.0))
+if mode == "zero_shot":
+    outs = list(m.inference_zero_shot(text, pt, ref, stream=False, speed=speed))
+elif mode == "cross_lingual":
+    outs = list(m.inference_cross_lingual(text, ref, stream=False, speed=speed))
+else:
+    outs = list(m.inference_instruct2(text, pt, ref, stream=False, speed=speed))
+if not outs:
+    raise RuntimeError("no output from cosyvoice")
+import torch as _t
+wav = _t.cat([j["tts_speech"] for j in outs], dim=1).detach().cpu().float()
+wav_np = wav.numpy()
+if wav_np.ndim > 1:
+    wav_np = wav_np.T
+import soundfile as sf
+sf.write(cfg["out_path"], wav_np, int(m.sample_rate), format="WAV", subtype="PCM_16")
+print("FLOWX_TTS_RESULT " + json.dumps({
+    "ok": True, "out_path": cfg["out_path"],
+    "sample_rate": int(m.sample_rate),
+    "seconds": float(wav.shape[1] / m.sample_rate),
+}), flush=True)
+'''
 
 
 class _VersionedRegistry:
@@ -47,72 +88,74 @@ class _VersionedRegistry:
                                     outputs, description)
 
 
-def _ensure_imports():
-    import sys
-    repo = REPO.rstrip("/")
-    matcha = os.path.join(repo, "third_party", "Matcha-TTS")
-    for p in (repo, matcha):
-        if p not in sys.path:
-            sys.path.insert(0, p)
-
-
 def _require_file(path, what):
     if not os.path.exists(path):
         raise ValueError(f"local_tts: 缺 {what}（{path}）")
     return path
 
 
-def _load_model():
-    global _MODEL, _MODEL_KEY
-    if _MODEL is not None and _MODEL_KEY == (MODEL_DIR, REPO):
-        return _MODEL
-    _ensure_imports()
-    _require_file(os.path.join(MODEL_DIR, "cosyvoice3.yaml"),
-                  "CosyVoice3 配置")
+def _default_prompt_wav():
+    for cand in (os.path.join(MODEL_DIR, "asset", "zero_shot_prompt.wav"),
+                 os.path.join(REPO, "asset", "zero_shot_prompt.wav")):
+        if os.path.isfile(cand):
+            return cand
+    raise ValueError(f"local_tts: 缺内置参考音色 zero_shot_prompt.wav（{MODEL_DIR}/asset）")
+
+
+def _run_cosyvoice_cli(cfg, timeout=1800):
+    """写临时脚本 + 临时配置，用独立 venv 执行 CosyVoice3 推理。"""
+    _require_file(TTS_PYTHON, "CosyVoice 独立 venv python（LOCAL_TTS_PYTHON）")
+    _require_file(os.path.join(MODEL_DIR, "cosyvoice3.yaml"), "CosyVoice3 配置")
     _require_file(os.path.join(MODEL_DIR, "llm.pt"), "CosyVoice3 LLM 权重")
     _require_file(os.path.join(MODEL_DIR, "flow.pt"), "CosyVoice3 flow 权重")
     _require_file(os.path.join(MODEL_DIR, "hift.pt"), "CosyVoice3 hift 权重")
-    _require_file(os.path.join(MODEL_DIR, "CosyVoice-BlankEN"),
-                  "CosyVoice-BlankEN 文本模型目录")
-    from cosyvoice.cli.cosyvoice import AutoModel  # noqa: E501
-    t0 = time.time()
-    _MODEL = AutoModel(model_dir=MODEL_DIR, fp16=True)
-    _MODEL_KEY = (MODEL_DIR, REPO)
-    print(f"[local_tts] model ready {time.time()-t0:.1f}s "
-          f"(sample_rate={_MODEL.sample_rate})", flush=True)
-    return _MODEL
+    script = None
+    cfg_file = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                "w", suffix=".py", delete=False, encoding="utf-8") as f:
+            f.write(_CLI_SCRIPT)
+            script = f.name
+        with tempfile.NamedTemporaryFile(
+                "w", suffix=".json", delete=False, encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False)
+            cfg_file = f.name
+        env = dict(os.environ)
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONPATH"] = (REPO + os.pathsep +
+                             os.path.join(REPO, "third_party", "Matcha-TTS") +
+                             (os.pathsep + env["PYTHONPATH"]
+                              if env.get("PYTHONPATH") else ""))
+        r = subprocess.run([TTS_PYTHON, script, cfg_file],
+                           capture_output=True, text=True, timeout=timeout,
+                           env=env)
+        tail = ((r.stdout or "") + "\n" + (r.stderr or ""))[-1200:]
+        if r.returncode != 0:
+            raise RuntimeError(f"CosyVoice CLI failed rc={r.returncode}: {tail}")
+        result = None
+        for line in (r.stdout or "").splitlines():
+            if line.startswith("FLOWX_TTS_RESULT "):
+                result = json.loads(line[len("FLOWX_TTS_RESULT "):])
+        if not result or not os.path.isfile(result.get("out_path", "")):
+            raise RuntimeError(f"CosyVoice CLI 无结果标记: {tail}")
+        print(f"[local_tts] cli done {result['seconds']:.2f}s "
+              f"@{result['sample_rate']}Hz -> {result['out_path']}", flush=True)
+        return result
+    finally:
+        for p in (script, cfg_file):
+            if p:
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
 
 
-def _default_prompt_wav():
-    cand = os.path.join(MODEL_DIR, "asset", "zero_shot_prompt.wav")
-    if os.path.isfile(cand):
-        return cand
-    cand = os.path.join(REPO, "asset", "zero_shot_prompt.wav")
-    return _require_file(cand, "内置参考音色 zero_shot_prompt.wav")
-
-
-def _register(key, obj, est_bytes, arch, vram_bytes=None):
-    from app.main import models
-    reg = getattr(models, "register_external", None)
-    if reg is not None:
-        return reg(key, obj, weights_bytes=est_bytes, arch=arch,
-                   vram_bytes=vram_bytes)
-    with models._lock:
-        models._evict_if_needed(est_bytes)
-        models._pipes[key] = obj
-        models._archs[key] = arch
-        models._sizes[key] = est_bytes
-        models._last_used[key] = time.time()
-    return obj
-
-
-def _audio_obj(wav, sample_rate):
-    """wav bytes 转对象仓库 AUDIO 对象（32kHz 双声道 f32，与 load-audio 同口径）。"""
-    import subprocess
+def _audio_obj(wav_bytes):
+    """wav bytes → 对象仓库 AUDIO 对象（32kHz 双声道 f32，与 load-audio 同口径）。"""
     import tempfile
 
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
-        f.write(wav)
+        f.write(wav_bytes)
         src = f.name
     try:
         r = subprocess.run(
@@ -125,34 +168,14 @@ def _audio_obj(wav, sample_rate):
         import numpy as np
         pcm = np.frombuffer(r.stdout, dtype=np.float32).copy()
         from app.main import store
-        # 时长（双声道交错样本）
         seconds = float(len(pcm) / 2 / 32000) if len(pcm) else 0.0
-        return store.put({"audio": pcm, "sample_rate": 32000}, "AUDIO"), seconds
+        return store.put("AUDIO", {"audio": pcm, "sample_rate": 32000},
+                         meta={"seconds": seconds}), seconds
     finally:
         try:
             os.unlink(src)
         except OSError:
             pass
-
-
-def _save_outputs(outputs, out_dir, prefix, sample_rate):
-    import io
-    import torchaudio  # noqa: E501
-
-    os.makedirs(out_dir, exist_ok=True)
-    ts = time.strftime("%Y%m%d_%H%M%S")
-    paths = []
-    for i, j in enumerate(outputs):
-        t = j["tts_speech"]
-        buf = io.BytesIO()
-        torchaudio.save(buf, t, int(sample_rate), format="wav")
-        wav_bytes = buf.getvalue()
-        suffix = f"_{i}" if len(outputs) > 1 else ""
-        path = os.path.join(out_dir, f"{prefix}{ts}{suffix}.wav")
-        with open(path, "wb") as f:
-            f.write(wav_bytes)
-        paths.append((path, wav_bytes))
-    return paths
 
 
 def register(registry):
@@ -164,19 +187,18 @@ def register(registry):
                 "reference_audio": "STRING", "mode": "STRING",
                 "speed": "FLOAT", "sample_rate": "INT",
                 "out_dir": "STRING", "filename_prefix": "STRING",
-                "seed": "INT"},
+                "seed": "INT", "job_timeout": "INT",
+                "poll_interval": "INT"},
         outputs={"audio": "AUDIO", "file_path": "STRING",
                  "seconds": "FLOAT", "sample_rate": "INT"},
-        description="CosyVoice3 本地 TTS（零云 API）：text→语音，"
-                    "zero_shot 用参考音色/prompt_text；输出 wav 落盘 + "
-                    "AUDIO 对象（32kHz 双声道，可直接接 H3/视频后期混音）")
+        description="CosyVoice3 本地 TTS（零云 API，独立 venv 子进程）："
+                    "text→语音，zero_shot 用参考音色/prompt_text；"
+                    "输出 wav 落盘 + AUDIO 对象（32kHz 双声道）")
     def _op_synthesize(text="", prompt_text="", reference_audio="",
                        mode="zero_shot", speed=1.0, sample_rate=24000,
                        out_dir="/var/lib/flowx-inference/output/tts",
                        filename_prefix="tts_", seed=-1, job_timeout=1800,
                        poll_interval=5):
-        import torch
-
         text = (text or "").strip()
         if not text:
             raise ValueError("tts.synthesize: text 必填")
@@ -187,42 +209,29 @@ def register(registry):
         speed = float(speed or 1.0)
         if not (0.5 <= speed <= 2.0):
             raise ValueError(f"tts.synthesize: speed 应在 0.5~2.0，收到 {speed}")
-        out_dir = os.path.expanduser(out_dir or "/var/lib/flowx-inference/output/tts")
-        if int(seed) >= 0:
-            torch.manual_seed(int(seed))
-
-        model = _load_model()
-        sr = int(sample_rate or getattr(model, "sample_rate", 24000))
+        out_dir = os.path.expanduser(
+            out_dir or "/var/lib/flowx-inference/output/tts")
+        os.makedirs(out_dir, exist_ok=True)
         ref = (reference_audio or "").strip() or _default_prompt_wav()
         _require_file(ref, "参考音色音频")
-        ptext = (prompt_text or "").strip() or \
-            "You are a helpful assistant.<|endofprompt|>希望你的声音自然清晰。"
-
+        ptext = (prompt_text or "").strip() or (
+            "You are a helpful assistant.<|endofprompt|>"
+            "希望你以后能够做的比我还好呦。")
+        ts = time.strftime("%Y%m%d_%H%M%S")
+        out_path = os.path.join(out_dir, f"{filename_prefix}{ts}.wav")
+        cfg = {
+            "model_dir": MODEL_DIR, "repo": REPO, "text": text,
+            "prompt_text": ptext, "reference_audio": ref,
+            "mode": mode, "speed": speed, "seed": int(seed),
+            "sample_rate": int(sample_rate), "out_path": out_path,
+        }
         t0 = time.time()
-        if mode == "zero_shot":
-            outs = model.inference_zero_shot(text, ptext, ref, stream=False)
-        elif mode == "cross_lingual":
-            outs = model.inference_cross_lingual(text, ref, stream=False)
-        else:
-            outs = model.inference_instruct2(text, ptext, ref, stream=False)
-
-        wav_paths = _save_outputs(outs, out_dir, filename_prefix, sr)
-        file_path, wav_bytes = wav_paths[0]
-        duration = float(j_get_duration_seconds(file_path))
-        obj, seconds = _audio_obj(wav_bytes, 32000)
-        dur = seconds if seconds else duration
+        res = _run_cosyvoice_cli(cfg, timeout=max(300, int(job_timeout or 1800)))
+        with open(res["out_path"], "rb") as f:
+            wav_bytes = f.read()
+        obj, seconds = _audio_obj(wav_bytes)
+        dur = seconds or float(res.get("seconds") or 0.0)
         print(f"[local_tts] synth mode={mode} len={dur:.2f}s "
-              f"{time.time()-t0:.1f}s -> {file_path}", flush=True)
-        return {"audio": obj, "file_path": file_path,
+              f"{time.time()-t0:.1f}s -> {res['out_path']}", flush=True)
+        return {"audio": obj, "file_path": res["out_path"],
                 "seconds": dur, "sample_rate": 32000}
-
-
-def j_get_duration_seconds(path):
-    import subprocess
-    try:
-        r = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-             "-of", "csv=p=0", path], capture_output=True, text=True, timeout=60)
-        return float((r.stdout or "").strip() or 0)
-    except Exception:
-        return 0.0

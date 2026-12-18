@@ -44,7 +44,7 @@
       "name": "prompt_text",
       "type": "string",
       "required": false,
-      "default": "You are a helpful assistant.<|endofprompt|>希望你的声音自然清晰。",
+      "default": "You are a helpful assistant.<|endofprompt|>希望你以后能够做的比我还好呦。",
       "description": "zero_shot 的音色提示文本（<|endofprompt|> 后可写期望风格）；instruct2 时当指令文本"
     },
     {
@@ -80,7 +80,14 @@
       "type": "string",
       "required": false,
       "default": "/var/lib/flowx-inference/output/tts",
-      "description": "wav 落盘目录（服务端本地，audio-replace 需能读到；默认 /var/lib/flowx-inference/output/tts）"
+      "description": "服务端 wav 落盘目录（默认 /var/lib/flowx-inference/output/tts）"
+    },
+    {
+      "name": "local_output_dir",
+      "type": "string",
+      "required": false,
+      "default": "~/flowx-output",
+      "description": "Studio 本地 wav 落盘目录（节点把 AUDIO 对象下载到这里，file_path 返回此本地路径，供 audio-replace 使用）"
     },
     {
       "name": "filename_prefix",

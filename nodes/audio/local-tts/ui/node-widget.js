@@ -4048,7 +4048,7 @@ const WIDGET_SPEC = {
   fields: [
     { key: 'service_url', label: '推理服务 service_url', kind: 'text', mono: true, advanced: true },
     { key: 'text', label: '要合成的文本（对白/旁白）', kind: 'text' },
-    { key: 'prompt_text', label: 'zero_shot 音色提示（<|endofprompt|> 后写风格）', kind: 'text', default: 'You are a helpful assistant.<|endofprompt|>希望你的声音自然清晰。' },
+    { key: 'prompt_text', label: 'zero_shot 音色提示（<|endofprompt|> 后写风格）', kind: 'text', default: 'You are a helpful assistant.<|endofprompt|>希望你以后能够做的比我还好呦。' },
     { key: 'reference_audio', label: '参考音色本地路径（可空用内置）', kind: 'text', mono: true },
     { key: 'mode', label: '合成模式 mode', kind: 'select', options: [
       { value: 'zero_shot', label: 'zero_shot · 参考音色（默认）' },

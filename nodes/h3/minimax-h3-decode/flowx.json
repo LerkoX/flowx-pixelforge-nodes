@@ -1,7 +1,7 @@
 {
   "name": "minimax-h3-decode",
   "displayName": "MiniMax H3 解码",
-  "description": "MiniMax-H3 解码（gen 的拆分段）：音视频联合 LATENT → VIDEO（双 VAE 解码 + ImageNet 反归一化 + 32kHz 立体声，落盘自动 mux 进 mp4）。model_ref 接 minimax-h3-pipe（取 vae/audio_vae 组件，pipe 常驻不重载）。自包含节点：server_op.py 运行时自注册（需服务端 INFERENCE_TOKEN）。",
+  "description": "MiniMax-H3 解码（gen 的拆分段）：音视频联合 LATENT → VIDEO（双 VAE 解码 + ImageNet 反归一化 + 32kHz 立体声，落盘自动 mux 进 mp4）。silent=1 静音模式：跳过 audio_vae 解码，输出无音轨纯视频 mp4。model_ref 接 minimax-h3-pipe（取 vae/audio_vae 组件，pipe 常驻不重载）。自包含节点：server_op.py 运行时自注册（需服务端 INFERENCE_TOKEN）。",
   "version": "1.0.0",
   "author": "flowx-team",
   "tags": [
@@ -59,6 +59,13 @@
       "required": false,
       "default": "",
       "description": "service_token（可空）"
+    },
+    {
+      "name": "silent",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "静音模式：1=跳过音频解码，输出无音轨纯视频 mp4（0=默认带 32kHz 立体声）"
     },
     {
       "name": "job_timeout",

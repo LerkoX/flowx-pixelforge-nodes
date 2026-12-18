@@ -1,6 +1,7 @@
 """minimax-h3-decode：MiniMax-H3 解码（gen 的拆分段，联合 LATENT → VIDEO）。
 
 双 VAE 解码 + ImageNet 反归一化 + 32kHz 立体声，落盘自动 mux 进 mp4。
+silent=1 静音模式：跳过 audio_vae 解码，输出无音轨纯视频 mp4。
 model_ref 接 minimax-h3-pipe（取 vae/audio_vae 组件，pipe 常驻不重载）。
 秒级任务，但解码 124 帧也需数十秒，仍走 /jobs 异步通道。
 """
@@ -25,8 +26,10 @@ def main():
     inputs = {
         "model": ref(param("model_ref")),
         "latent": ref(latent_id),
+        "silent": param("silent", 0, int),
     }
-    print(f"[minimax-h3-decode] latent={latent_id}", flush=True)
+    print(f"[minimax-h3-decode] latent={latent_id} "
+          f"silent={param('silent', 0, int)}", flush=True)
 
     t0 = time.time()
     jid = submit_job(url, {"name": "minimax.h3.decode", "inputs": inputs}, tok)

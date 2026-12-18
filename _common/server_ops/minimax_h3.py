@@ -55,7 +55,7 @@ Comfy-Org 发布时已固定，ComfyUI 原生即此路径）；
    text_encoder block，不自己复刻 token/vision 拼接）
 - minimax.h3.sample(model, cond, ...) → LATENT（gen 的拆分段：采样循环，
   音视频联合 latent 不解码）+ seed
-- minimax.h3.decode(model, latent) → VIDEO（gen 的拆分段：双 VAE 解码
+- minimax.h3.decode(model, latent, silent=0) → VIDEO（gen 的拆分段：双 VAE 解码
   + ImageNet 反归一化 + 32kHz 立体声）+ seed
   两个算子共享 _cond_apply（cond 校验/应用/恢复）与 _gen_execute
   （ref 校验/inpaint 准备/帧数对齐/pipe 执行）；分钟级任务走 POST /jobs
@@ -65,7 +65,7 @@ Comfy-Org 发布时已固定，ComfyUI 原生即此路径）；
 同 seed 逐字节一致验证，只能用 PSNR + 人眼 + 锐度/闪烁对比。
 """
 
-OP_VERSION = "7a5bcf389a07"
+OP_VERSION = "2e4ef3b146ef"
 OP_FAMILY = "minimax_h3"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -5284,15 +5284,16 @@ def register(registry):
 
     @registry.register(
         "minimax.h3.decode",
-        inputs={"model": "MODEL", "latent": "LATENT"},
+        inputs={"model": "MODEL", "latent": "LATENT", "silent": "INT"},
         outputs={"video": "VIDEO", "seed": "INT"},
         description="MiniMax-H3 解码（gen 的拆分段）：音视频联合 LATENT → VIDEO"
                     "（双 VAE 解码 + ImageNet 反归一化 + 32kHz 立体声，"
                     "落盘自动 mux 进 mp4）。逐行复刻官方 "
                     "MiniMaxH3VideoDecodeStep / AudioDecodeStep 的数学口径。"
+                    "silent=1 静音模式：跳过 audio_vae 解码，输出无音轨纯视频 mp4。"
                     "model 用于取 vae/audio_vae 组件（pipe 已在模型池常驻，"
                     "复用不重载）")
-    def _op_decode(model, latent):
+    def _op_decode(model, latent, silent=0):
         import torch
 
         pipe = model
@@ -5305,6 +5306,7 @@ def register(registry):
             device = torch.device(
                 "cuda" if torch.cuda.is_available() else "cpu")
         t0 = time.time()
+        silent = bool(int(silent or 0))
         job = execution.current()
 
         def _prog(cur_i, tot_i):
@@ -5339,21 +5341,29 @@ def register(registry):
             _prog(1, 2)
             # 音频解码（= MiniMaxH3AudioDecodeStep 逐行口径）：
             # 反归一化 → audio_vae.decode → (2,1,N) permute
-            alat = latent["audio_latents"].to(device)
-            am = torch.tensor(pipe.audio_vae.config.latents_mean,
-                              device=device).view(1, -1, 1)
-            as_ = torch.tensor(pipe.audio_vae.config.latents_std,
-                               device=device).view(1, -1, 1)
-            audio = pipe.audio_vae.decode(
-                alat * as_ + am, return_dict=False)[0].float().permute(1, 0, 2)
+            # silent=1 跳过（tela audio=none 同款语义：不写音轨，
+            # video 对象不带 audio/sample_rate → 服务端 encode_mp4 产出无声 mp4）
+            audio = None
+            if not silent:
+                alat = latent["audio_latents"].to(device)
+                am = torch.tensor(pipe.audio_vae.config.latents_mean,
+                                  device=device).view(1, -1, 1)
+                as_ = torch.tensor(pipe.audio_vae.config.latents_std,
+                                   device=device).view(1, -1, 1)
+                audio = pipe.audio_vae.decode(
+                    alat * as_ + am,
+                    return_dict=False)[0].float().permute(1, 0, 2)
 
         sr = int(getattr(pipe, "audio_sampling_rate", 32000) or 32000)
         frames = frames_b[0] if isinstance(frames_b, (list, tuple)) and \
             frames_b and isinstance(frames_b[0], (list, tuple)) else frames_b
         _prog(2, 2)
-        video_obj = {"frames": list(frames), "fps": H3_FPS,
-                     "audio": audio, "sample_rate": sr}
+        video_obj = {"frames": list(frames), "fps": H3_FPS}
+        if audio is not None:
+            video_obj["audio"] = audio
+            video_obj["sample_rate"] = sr
         print(f"[minimax-h3] decode done in {time.time()-t0:.1f}s "
-              f"frames={len(video_obj['frames'])} sr={sr}", flush=True)
+              f"frames={len(video_obj['frames'])} "
+              f"{'silent' if silent else f'sr={sr}'}", flush=True)
         return {"video": video_obj,
                 "seed": int(latent.get("seed") or -1)}

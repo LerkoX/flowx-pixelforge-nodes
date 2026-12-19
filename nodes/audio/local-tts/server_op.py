@@ -25,7 +25,7 @@ import sys
 import tempfile
 import time
 
-OP_VERSION = "a2433eec0940"
+OP_VERSION = "e444193a50b9"
 OP_FAMILY = "local_tts"
 
 MODEL_DIR = os.environ.get("LOCAL_TTS_MODEL_DIR", "/models/cosyvoice3")
@@ -150,8 +150,8 @@ def _run_cosyvoice_cli(cfg, timeout=1800):
                     pass
 
 
-def _audio_obj(wav_bytes):
-    """wav bytes → 对象仓库 AUDIO 对象（32kHz 双声道 f32，与 load-audio 同口径）。"""
+def _audio_data(wav_bytes):
+    """wav bytes → AUDIO 对象内容（32kHz 双声道 f32 tensor (2, N)）。"""
     import tempfile
 
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
@@ -166,17 +166,19 @@ def _audio_obj(wav_bytes):
         if r.returncode != 0:
             raise RuntimeError(f"ffmpeg decode failed: {r.stderr[-300:]}")
         import numpy as np
+        import torch
         pcm = np.frombuffer(r.stdout, dtype=np.float32).copy()
-        from app.main import store
-        seconds = float(len(pcm) / 2 / 32000) if len(pcm) else 0.0
-        return store.put("AUDIO", {"audio": pcm, "sample_rate": 32000},
-                         meta={"seconds": seconds}), seconds
+        arr = pcm.reshape(-1, 2).T.copy()
+        t = torch.from_numpy(arr).contiguous()
+        seconds = float(t.shape[1] / 32000) if t.numel() else 0.0
+        # 由 registry.outputs_to_store 统一 store.put("AUDIO", data)——
+        # 算子直接返回对象数据本体（返回 id 会被再包一层，/audios 500）
+        return {"audio": t, "sample_rate": 32000}, seconds
     finally:
         try:
             os.unlink(src)
         except OSError:
             pass
-
 
 def register(registry):
     registry = _VersionedRegistry(registry, OP_VERSION)
@@ -229,9 +231,9 @@ def register(registry):
         res = _run_cosyvoice_cli(cfg, timeout=max(300, int(job_timeout or 1800)))
         with open(res["out_path"], "rb") as f:
             wav_bytes = f.read()
-        obj, seconds = _audio_obj(wav_bytes)
+        audio_data, seconds = _audio_data(wav_bytes)
         dur = seconds or float(res.get("seconds") or 0.0)
         print(f"[local_tts] synth mode={mode} len={dur:.2f}s "
               f"{time.time()-t0:.1f}s -> {res['out_path']}", flush=True)
-        return {"audio": obj, "file_path": res["out_path"],
+        return {"audio": audio_data, "file_path": res["out_path"],
                 "seconds": dur, "sample_rate": 32000}

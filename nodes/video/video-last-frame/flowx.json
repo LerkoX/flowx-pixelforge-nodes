@@ -76,7 +76,7 @@
     "bundled": true
   },
   "entry": "main.py",
-  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2",
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.3",
   "author": "flowx-team",
   "icon": "🎞️",
   "tags": [

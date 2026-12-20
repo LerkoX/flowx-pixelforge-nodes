@@ -90,5 +90,6 @@
   "mock": {
     "enabled": true,
     "entry": "mock.py"
-  }
+  },
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.3"
 }

@@ -16,7 +16,7 @@
     "server_op.py",
     "image_io.py"
   ],
-  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2",
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.3",
   "parameters": [
     {
       "name": "service_url",

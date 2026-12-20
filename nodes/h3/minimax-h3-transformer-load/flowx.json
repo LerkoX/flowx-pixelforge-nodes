@@ -83,7 +83,7 @@
     "preferredType": "local",
     "bundled": true
   },
-  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2",
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.3",
   "timeout": 3900,
   "author": "flowx-team",
   "icon": "🧠",

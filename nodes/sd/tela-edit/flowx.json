@@ -271,7 +271,7 @@
     "collapsed": false,
     "apiVersion": 1
   },
-  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2",
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.3",
   "timeout": 4300,
   "author": "flowx-team",
   "icon": "🩹",

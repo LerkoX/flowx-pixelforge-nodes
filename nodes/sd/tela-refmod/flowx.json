@@ -163,7 +163,7 @@
     "collapsed": false,
     "apiVersion": 1
   },
-  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2",
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.3",
   "timeout": 1000,
   "author": "flowx-team",
   "icon": "🧬",

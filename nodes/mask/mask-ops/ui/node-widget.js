@@ -1820,6 +1820,7 @@ function createNodeWidget(spec) {
       const min = parseFloat(f.min), max = parseFloat(f.max), step = parseFloat(f.step) || 1
       const track = h('div', 'position:relative;height:18px;display:flex;align-items:center;cursor:pointer;touch-action:pan-y')
       track.dataset.kind = 'slider'  // 回归测试探针（自定义控件无原生 range 可数）
+      track.dataset.key = f.key
       const bar = h('div', 'position:relative;width:100%;height:4px;border-radius:2px;background:var(--nw-input-border, rgba(255,255,255,0.15))')
       const fill = h('div', 'position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:#22d3ee;pointer-events:none')
       const thumb = h('div', 'position:absolute;width:14px;height:14px;border-radius:50%;background:#22d3ee;top:50%;transform:translate(-50%,-50%);pointer-events:none;box-shadow:0 1px 4px rgba(0,0,0,0.5)')

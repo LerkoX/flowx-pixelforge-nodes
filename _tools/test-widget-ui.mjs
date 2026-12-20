@@ -412,7 +412,9 @@ for (const node of fieldNodes) {
   if (firstSlider) {
     let written = null
     const el2 = mount(node, { params: {}, onParamsChange: (p) => { written = p } })
-    const ctl = findAllByData(el2, 'kind', 'slider')[0]
+    const ctls = findAllByData(el2, 'kind', 'slider')
+    // advanced 字段渲染在折叠区（DOM 顺序与 fields 声明顺序不同），按 key 定位声明里的首个滑杆
+    const ctl = ctls.find((c) => c.dataset.key === firstSlider.key) || ctls[0]
     if (ctl) {
       const ev = (x) => ({ clientX: x, clientY: 0, pointerId: 1, pointerType: 'mouse',
                            preventDefault() {}, stopPropagation() {} })
@@ -424,7 +426,8 @@ for (const node of fieldNodes) {
     // 防误触契约：未达阈值的点按（触屏）不得改值
     let written2 = null
     const el3 = mount(node, { params: {}, onParamsChange: (p) => { written2 = p } })
-    const ctl3 = findAllByData(el3, 'kind', 'slider')[0]
+    const ctls3 = findAllByData(el3, 'kind', 'slider')
+    const ctl3 = ctls3.find((c) => c.dataset.key === firstSlider.key) || ctls3[0]
     if (ctl3) {
       const tev = (x) => ({ clientX: x, clientY: 2, pointerId: 2, pointerType: 'touch',
                             preventDefault() {}, stopPropagation() {} })

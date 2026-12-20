@@ -100,9 +100,11 @@ def main():
     cv_id = param("control_video", "")
     if cv_id:
         inputs["control_video"] = ref(cv_id)
-        inputs["fun_strength"] = float(param("fun_strength", "1.0") or "1.0")
-        inputs["fun_start"] = float(param("fun_start", "0.0") or "0.0")
-        inputs["fun_end"] = float(param("fun_end", "1.0") or "1.0")
+        # fun_* 仅在画布显式设置时下发（否则沿用 fun_control_apply 的绑定值）
+        for _k in ("fun_strength", "fun_start", "fun_end"):
+            _v = param(_k, "", str)
+            if _v != "":
+                inputs[_k] = float(_v)
         mode_fun = "fun-control"
     else:
         mode_fun = ""

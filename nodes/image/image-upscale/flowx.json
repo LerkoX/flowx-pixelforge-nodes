@@ -13,7 +13,6 @@
   "entry": "main.py",
   "files": [
     "flowx_client.py",
-    "server_op.py",
     "image_io.py"
   ],
   "image": "lerkobba/flowx-pixelforge-nodes:v1.20.3",

@@ -133,8 +133,9 @@ OP_FAMILIES = {
                 "flux-vae-decode", "flux-vae-encode", "flux-vae-load", "flux-kontext-edit"],
     "instantid.py": ["instantid-apply", "instantid-face-analyze",
                      "face-mask", "face-similarity"],
-    "upscale.py": ["upscale-model-load", "upscale-model-apply",
-                   "image-upscale"],
+    "upscale.py": ["upscale-model-load", "upscale-model-apply"],
+    # H3 latent 神经放大（LBH-123 2D）：一采 latent → 空间放大 → 二采直连
+    "h3_upscaler.py": ["h3-latent-upscale"],
     # SD1.x/SDXL 核心链路族（16 节点，2026-12-12 从裸名插件收编）
     "sd.py": ["checkpoint-loader", "checkpoint-loader-inpaint",
               "clip-text-encode", "controlnet-load", "detail-refine",

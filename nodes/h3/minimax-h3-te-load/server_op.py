@@ -65,7 +65,7 @@ Comfy-Org 发布时已固定，ComfyUI 原生即此路径）；
 同 seed 逐字节一致验证，只能用 PSNR + 人眼 + 锐度/闪烁对比。
 """
 
-OP_VERSION = "2e4ef3b146ef"
+OP_VERSION = "a0bbe345dce3"
 OP_FAMILY = "minimax_h3"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -5181,50 +5181,6 @@ def register(registry):
     registry = _VersionedRegistry(registry, OP_VERSION)
 
     @registry.register(
-        "h3.lora_load",
-        inputs={"model": "MODEL", "lora": "STRING", "lora_scale": "FLOAT"},
-        outputs={"lora_config": "STRING"},
-        description="H3 LoRA 统一入口（配置校验 + 归一化，独立节点版）。"
-                    "lora 支持逗号分隔多挂，每项可带 @强度："
-                    "'minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors@1.0,"
-                    "h3_character_swap_v1.5.safetensors@1.0'。输出配置串接到"
-                    " minimax-h3-transformer-load 的 lora 参数（直接填，"
-                    "真正的合并发生在 TrLoad 装配时）。akatz character-swap "
-                    "官方配方：Ref2VA INT8 base + swap_v1.5@1.0 + "
-                    "fl2v_turbo_8step@1.0，8 步 CFG1。")
-    def _op_lora_load(model=None, lora="", lora_scale=1.0):
-        items = []
-        for raw in str(lora or "").split(","):
-            raw = raw.strip()
-            if not raw:
-                continue
-            # 语法：name@strength（H3 惯例 @；也兼容 :strength）
-            path, _, st = raw.rpartition("@")
-            if not path or "@" not in raw:
-                path, st = raw, ""
-            if not st:
-                path, _, st2 = raw.rpartition(":")
-                if path and "." in st2:
-                    try:
-                        st = str(float(st2))
-                    except ValueError:
-                        path, st = raw, ""
-                else:
-                    path, st = raw, ""
-            try:
-                sc = float(st) if st else float(lora_scale)
-            except ValueError:
-                path, sc = raw, float(lora_scale)
-            p = path if _os.path.isabs(path) else _os.path.join(
-                H3_DIR, "loras", path.strip())
-            if not _os.path.isfile(p):
-                raise FileNotFoundError(f"h3.lora_load: LoRA 不存在: {p}")
-            items.append(f"{_os.path.basename(p)}@{sc:g}")
-        cfg = ",".join(items)
-        print(f"[h3.lora_load] {len(items)} 项 -> {cfg[:200]}", flush=True)
-        return {"lora_config": cfg}
-
-    @registry.register(
         "h3.lora_apply",
         inputs={"transformer": "TRANSFORMER", "lora": "STRING",
                 "lora_scale": "FLOAT"},
@@ -5505,7 +5461,8 @@ def register(registry):
         inputs={"model": "MODEL", "prompt": "STRING",
                 "image": "IMAGE", "last_image": "IMAGE",
                 "references": "STRING", "height": "INT", "width": "INT",
-                "text_cond_file": "STRING", "num_frames": "INT"},
+                "text_cond_file": "STRING", "num_frames": "INT",
+                "ref_short_edge": "INT"},
         outputs={"cond": "COND", "image": "IMAGE", "last_image": "IMAGE"},
         description="H3 文本编码（prompt → COND）：按 image/last_image/references "
                     "自动分派 t2va / fl2va / ref2va 三种呈现方式，输出 "
@@ -5676,7 +5633,9 @@ def register(registry):
                 "inpaint_mode": "STRING", "img2img_audio": "INT",
                 "inpaint_latent": "LATENT",
                 "img2img_upscale": "FLOAT", "img2img_upscale_tier": "INT",
-                "control_video": "VIDEO",
+                "control_video": "VIDEO", "ref_short_edge": "INT",
+                "fun_strength": "FLOAT", "fun_start": "FLOAT",
+                "fun_end": "FLOAT",
                 "num_frames": "INT", "seed": "INT", "steps": "INT",
                 "height": "INT", "width": "INT",
                 "sampler": "STRING", "eta": "FLOAT",
@@ -5711,7 +5670,8 @@ def register(registry):
                    inpaint_mode="mix", img2img_audio=1,
                    inpaint_latent=None, ref_short_edge=0,
                    img2img_upscale=0.0, img2img_upscale_tier=2,
-                   sampler="euler", eta=1.0, control_video=None):
+                   sampler="euler", eta=1.0, control_video=None,
+                   fun_strength=None, fun_start=None, fun_end=None):
         pipe = model
         # Fun ControlNet 绑定（fun_control_apply 挂的 pipe 属性）
         _fun_bind = getattr(pipe, "_h3_fun_bind", None)
@@ -5726,6 +5686,13 @@ def register(registry):
             _fun_end = _fun_bind["end_percent"]
             if control_video is None:
                 control_video = _fun_bind["control_video"]
+        # 采样端 fun_* 显式覆盖（未传 = None，沿用 fun_control_apply 绑定值）
+        if fun_strength is not None:
+            _fun_strength = float(fun_strength)
+        if fun_start is not None:
+            _fun_start = float(fun_start)
+        if fun_end is not None:
+            _fun_end = float(fun_end)
         prompt, restore = _cond_apply(pipe, cond, references, image,
                                       last_image, height, width,
                                       op_name="minimax.h3.sample")

@@ -8,7 +8,7 @@ LBH-123-AI/Minimax_h3_latent_Upscaler 的 2d_conv_v1_fp16）。
 
 ComfyUI 兼容壳（io shim）保留以便上游更新时 diff；注册尾部为本仓库算子。
 """
-OP_VERSION = "1d2f0a91c3e5"
+OP_VERSION = "2bc3d5cb51dc"
 OP_FAMILY = "h3_upscaler"  # = 文件 stem（gate J 校验）
 
 

@@ -144,5 +144,14 @@
   "mock": {
     "enabled": true,
     "entry": "mock.py"
-  }
+  },
+  "author": "flowx-team",
+  "tags": [
+    "audio",
+    "tts",
+    "cosyvoice",
+    "local",
+    "inference"
+  ],
+  "timeout": 2100
 }

@@ -13,7 +13,6 @@ import os
 import subprocess
 import tempfile
 
-from executor_base import run_op
 from flowx_client import emit, get_bytes, param, token
 
 
@@ -42,7 +41,7 @@ def _duration(path):
 def main_impl():
     url = param("service_url").rstrip("/")
     vid = param("video")
-    local_path = os.path.expanduser(os.environ.get("FLOWX_PARAM_PATH", "") or "")
+    local_path = os.path.expanduser(param("path", "") or "")
     tok = token()
     audios = [s.strip() for s in param("audio_files", "").split(",") if s.strip()]
     delays = [s.strip() for s in param("delays", "").split(",") if s.strip()] or ["0"]
@@ -147,11 +146,7 @@ def main_impl():
 
 
 def main():
-    run_op(main_impl)
-
-
-if __name__ == "__main__":
-    main()
+    main_impl()
 
 
 if __name__ == "__main__":

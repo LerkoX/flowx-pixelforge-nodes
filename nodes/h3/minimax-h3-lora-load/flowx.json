@@ -21,6 +21,13 @@
       "description": "推理服务地址"
     },
     {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "Studio 宿主机侧（画布预览/重放）可达的服务地址（留空则同 service_url）"
+    },
+    {
       "name": "service_token",
       "type": "string",
       "required": false,

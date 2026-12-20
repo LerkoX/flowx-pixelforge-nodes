@@ -7,7 +7,7 @@ from flowx_client import param, ref, get_bytes, post_bytes, token
 def main():
     url = param("service_url").rstrip("/")
     vid = param("video")
-    local_path = os.path.expanduser(os.environ.get("FLOWX_PARAM_PATH", "") or "")
+    local_path = os.path.expanduser(param("path", "") or "")
     tok = token()
     w = int(param("crop_w", 0) or 0)
     h = int(param("crop_h", 0) or 0)

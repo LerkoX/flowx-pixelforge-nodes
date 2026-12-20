@@ -6,7 +6,7 @@
 # --- F1 族版本化（dev-plan §47）：算子身份 = 实现内容 ------------------------
 # 注册名统一改写为 "<基名>@<OP_VERSION>"（族内 register() 调用不用改），
 # OP_VERSION 由 nodes/_tools/sync-common.py 依本文件内容自动改写（幂等），禁止手改。
-OP_VERSION = "bd7cdf2756a4"
+OP_VERSION = "02fe3dd5b62c"
 OP_FAMILY = "pose_gate"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -566,13 +566,6 @@ def _register_pose_gate(registry):
         description="DWPose 姿态检测 + 关键点导出：真人照片 → 黑底彩色骨架图 + "
                     "关键点 JSON（归一化 134 点）+ 画布宽高；供 pose-gate 节点"
                     "人工确认/修正后用 pose.render 重渲染")(pose_detect)
-    registry.register(
-        "pose.render",
-        inputs={"keypoints": "STRING", "include_hand": "BOOL",
-                "include_face": "BOOL"},
-        outputs={"image": "IMAGE"},
-        description="关键点 JSON → 重渲染骨架图（pose-gate widget 修正后的 "
-                    "ControlNet hint 生成）")(pose_render)
 
 
 def register(registry):

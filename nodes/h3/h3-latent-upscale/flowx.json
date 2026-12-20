@@ -5,23 +5,10 @@
   "description": "Minimax H3 latent 神经放大（LBH-123-AI 2D v1 收编）：一采 Sample.latent → 空间放大（时间维度不变）→ 二采 inpaint_latent。社区 H3 二采实践的 Latent Upscale 环节，免 VAE decode/encode 往返。tier 1~6 锐度（2D 权重专用）；输出像素 ≤768×1344（H3 画布上限）。audio_latents 原样透传。",
   "category": "video",
   "language": "python",
-  "inputs": [],
-  "outputs": [
-    {
-      "name": "latent",
-      "type": "string",
-      "description": "放大后的 h3_latent 对象 ID（接 minimax-h3-sample 的 inpaint_latent 做 latent 直连二采）"
-    },
-    {
-      "name": "width",
-      "type": "integer",
-      "description": "输出像素宽"
-    },
-    {
-      "name": "height",
-      "type": "integer",
-      "description": "输出像素高"
-    }
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "server_op.py"
   ],
   "parameters": [
     {
@@ -93,6 +80,13 @@
       "required": true
     },
     {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "Studio 宿主机侧可达地址（留空同 service_url）"
+    },
+    {
       "name": "service_token",
       "type": "string",
       "description": "推理服务令牌（可空）",
@@ -104,31 +98,54 @@
       "description": "job 超时秒数",
       "default": 3600,
       "required": false
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "required": false,
+      "default": 5,
+      "description": "job 轮询间隔秒数"
     }
   ],
-  "config": {
-    "nodeRef": "h3-latent-upscale@1.0.0",
-    "executor": {
-      "supportedTypes": [
-        "local",
-        "docker"
-      ],
-      "preferredType": "local",
-      "bundled": true
+  "outputs": [
+    {
+      "name": "latent",
+      "type": "string",
+      "description": "放大后的 h3_latent 对象 ID（接 minimax-h3-sample 的 inpaint_latent 做 latent 直连二采）"
+    },
+    {
+      "name": "width",
+      "type": "integer",
+      "description": "输出像素宽"
+    },
+    {
+      "name": "height",
+      "type": "integer",
+      "description": "输出像素高"
     }
+  ],
+  "executor": {
+    "supportedTypes": [
+      "local",
+      "docker"
+    ],
+    "preferredType": "local",
+    "bundled": true
   },
-  "entry": "main.py",
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.3",
   "ui": {
     "entry": "ui/node-widget.js",
     "width": 280,
     "height": 120
   },
-  "files": [
-    "flowx_client.py",
-    "server_op.py"
+  "author": "flowx-team",
+  "tags": [
+    "minimax",
+    "h3",
+    "latent",
+    "upscale",
+    "inference"
   ],
-  "executor": {
-    "bundled": true
-  },
-  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.3"
+  "icon": "📐",
+  "timeout": 3900
 }

@@ -87,7 +87,7 @@
     "collapsed": false,
     "apiVersion": 1
   },
-  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.3",
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.4",
   "timeout": 2100,
   "version": "2.0.0",
   "author": "flowx-team",

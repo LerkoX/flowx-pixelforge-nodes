@@ -98,5 +98,5 @@
     "enabled": true,
     "entry": "mock.py"
   },
-  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.3"
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.4"
 }

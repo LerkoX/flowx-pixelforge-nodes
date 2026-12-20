@@ -1,0 +1,116 @@
+{
+  "name": "moss-image-vae-load",
+  "displayName": "MOSS-Image VAE 加载",
+  "description": "MOSS-Image VAE 组件加载（AutoencoderKLFlux2，32 通道小 VAE，fp32 ≈250MB，常驻上卡）。走异步 /jobs。",
+  "version": "1.0.0",
+  "author": "flowx-team",
+  "tags": [
+    "moss",
+    "moss-image",
+    "inference"
+  ],
+  "icon": "🎛️",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "server_op.py"
+  ],
+  "executor": {
+    "supportedTypes": [
+      "local",
+      "docker"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": true,
+      "description": "推理服务地址，如 http://192.168.1.100:8100",
+      "source": {
+        "nodeRef": "inference-ensure",
+        "output": "service_url",
+        "description": "推荐由健康检查节点输出提供"
+      }
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "Studio 宿主机侧可达的服务地址（留空则同 service_url）"
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "required": false,
+      "default": "MOSS-Image-SFT",
+      "description": "官方 Diffusers 仓库目录名（/models/moss-image/<model>/）"
+    },
+    {
+      "name": "vae",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "vae 子目录名（留空=用 model 目录的 vae/）"
+    },
+    {
+      "name": "device",
+      "type": "string",
+      "required": false,
+      "default": "cuda",
+      "description": "设备（cuda/cpu）"
+    },
+    {
+      "name": "dtype",
+      "type": "string",
+      "required": false,
+      "default": "fp32",
+      "description": "精度（官方 fp32）"
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "推理服务令牌（可空，默认读 INFERENCE_TOKEN）"
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "required": false,
+      "default": 3600,
+      "description": "job 超时秒数"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "required": false,
+      "default": 5,
+      "description": "轮询间隔秒数"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "vae",
+      "type": "string",
+      "description": "VAE 组件引用（供 moss-image-pipe）"
+    }
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 300,
+    "height": 380,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2",
+  "timeout": 3900,
+  "mock": {
+    "enabled": true,
+    "entry": "mock.py"
+  }
+}

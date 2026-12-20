@@ -70,6 +70,8 @@ flux-empty-latent flux-sampler flux-detail-refine" ;;
     brushnet)      echo "brushnet-load brushnet-apply ksampler-brushnet \
 clip-text-encode-task" ;;
     tela)          echo "tela-load tela-gen tela-free tela-refmod tela-upscale tela-edit tela-lora" ;;
+    moss_image)    echo "moss-image-transformer-load moss-image-te-load \
+moss-image-vae-load moss-image-pipe moss-image-gen" ;;
     *) echo "" ;;
   esac
 }
@@ -77,7 +79,7 @@ clip-text-encode-task" ;;
 FAMILIES=(); NODES=()
 for a in "$@"; do
   case "$a" in
-    wan|video_mask|video_face|video_enhance|video_flow|preprocess|flux|brushnet|qwen_image|minimax_h3|tela) FAMILIES+=("$a") ;;
+    wan|video_mask|video_face|video_enhance|video_flow|preprocess|flux|brushnet|qwen_image|minimax_h3|tela|moss_image) FAMILIES+=("$a") ;;
     *) NODES+=("$a") ;;
   esac
 done

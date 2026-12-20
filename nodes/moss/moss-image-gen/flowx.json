@@ -1,0 +1,226 @@
+{
+  "name": "moss-image-gen",
+  "displayName": "MOSS-Image 生成",
+  "description": "MOSS-Image 生成（T2I / i2i / edit 一体）。不给 image → T2I（prompt 支持自然语言/tag/JSON Layout，中文字渲染强）；给 image → pipe 挂了 edit LoRA 时走指令编辑（MOSS-Image-Edit，参考图条件 index_timestep_zero_text_start），否则走 i2i（VAE encode + strength 控重绘强度）。mode 可显式覆盖（auto/t2i/i2i/edit）。steps/guidance_scale <=0 按模式自动：T2I/i2i 50步/3.0、edit 30步/4.0。宽高 0=自动（T2I 1024×1024，i2i/edit 跟随输入图，16 对齐）。走异步 /jobs。",
+  "version": "1.0.0",
+  "author": "flowx-team",
+  "tags": [
+    "moss",
+    "moss-image",
+    "inference"
+  ],
+  "icon": "🖼️",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "server_op.py"
+  ],
+  "executor": {
+    "supportedTypes": [
+      "local",
+      "docker"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": true,
+      "description": "推理服务地址，如 http://192.168.1.100:8100",
+      "source": {
+        "nodeRef": "inference-ensure",
+        "output": "service_url",
+        "description": "推荐由健康检查节点输出提供"
+      }
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "Studio 宿主机侧可达的服务地址（留空则同 service_url）"
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "required": true,
+      "description": "MODEL 管道引用（接 moss-image-pipe 的 model 输出）",
+      "source": {
+        "nodeRef": "moss-image-pipe",
+        "output": "model"
+      }
+    },
+    {
+      "name": "prompt",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "正向提示词（自然语言 / tag / JSON Layout；edit 时为编辑指令）"
+    },
+    {
+      "name": "negative_prompt",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "负向提示词（官方推荐：nsfw, worst quality, bad anatomy, watermark, jpeg artifact）"
+    },
+    {
+      "name": "image",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "输入图像引用（i2i / edit 用；接 load-image 输出）",
+      "source": {
+        "nodeRef": "load-image",
+        "output": "image"
+      }
+    },
+    {
+      "name": "mode",
+      "type": "string",
+      "required": false,
+      "default": "auto",
+      "description": "任务模式：auto（默认：无图 T2I，有图且 pipe 挂 edit LoRA → edit，否则 i2i）/ t2i / i2i / edit"
+    },
+    {
+      "name": "steps",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "采样步数（0=自动：T2I/i2i 50，edit 30）"
+    },
+    {
+      "name": "guidance_scale",
+      "type": "float",
+      "required": false,
+      "default": 0.0,
+      "description": "CFG 强度（0=自动：T2I/i2i 3.0，edit 4.0）"
+    },
+    {
+      "name": "width",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "宽（16 的倍数；0=自动：T2I 1024，i2i/edit 跟随输入图）"
+    },
+    {
+      "name": "height",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "高（16 的倍数；0=自动：T2I 1024，i2i/edit 跟随输入图）"
+    },
+    {
+      "name": "seed",
+      "type": "integer",
+      "required": false,
+      "default": -1,
+      "description": "随机种子（-1=随机）"
+    },
+    {
+      "name": "strength",
+      "type": "float",
+      "required": false,
+      "default": -1.0,
+      "description": "i2i 重绘强度 0~1（-1=自动 0.6；越大越脱离原图）。edit 模式忽略"
+    },
+    {
+      "name": "ref_max_edge",
+      "type": "integer",
+      "required": false,
+      "default": 512,
+      "description": "edit 参考图长边缩放上限（默认 512=LoRA 作者默认；0=不缩放）"
+    },
+    {
+      "name": "ref_pixels",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "edit 参考图总像素目标（>0 时生效，如 1048576=1MP；0=关闭）"
+    },
+    {
+      "name": "uncond_skip_layers",
+      "type": "string",
+      "required": false,
+      "default": "22",
+      "description": "CFG 负分支跳过的 DiT 层（逗号分隔；默认 22；空/none=关闭）"
+    },
+    {
+      "name": "slg_layers",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "可选 SLG 跳层（逗号分隔；留空=关闭）"
+    },
+    {
+      "name": "slg_scale",
+      "type": "float",
+      "required": false,
+      "default": 0.0,
+      "description": "SLG 强度（>0 且 slg_layers 非空时生效）"
+    },
+    {
+      "name": "max_sequence_length",
+      "type": "integer",
+      "required": false,
+      "default": 4096,
+      "description": "文本最大 token 数（≤4096）"
+    },
+    {
+      "name": "num_images",
+      "type": "integer",
+      "required": false,
+      "default": 1,
+      "description": "生成张数（>1 时输出首张列表——建议保持 1）"
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "推理服务令牌（可空，默认读 INFERENCE_TOKEN）"
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "required": false,
+      "default": 3600,
+      "description": "job 超时秒数"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "required": false,
+      "default": 5,
+      "description": "轮询间隔秒数"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "image",
+      "type": "string",
+      "description": "生成图像（IMAGE 引用）"
+    },
+    {
+      "name": "seed",
+      "type": "integer",
+      "description": "实际使用的随机种子"
+    }
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": 640,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2",
+  "timeout": 3900,
+  "mock": {
+    "enabled": true,
+    "entry": "mock.py"
+  }
+}

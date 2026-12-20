@@ -1,0 +1,116 @@
+{
+  "name": "moss-image-transformer-load",
+  "displayName": "MOSS-Image Transformer 加载",
+  "description": "MOSS-Image transformer 组件加载（OpenMOSS 5B 单流 DiT，42 层，latent 128ch，bf16 ≈10GB）。官方 Diffusers 仓库布局（<MOSS_DIR>/<model>/transformer，权重优先共享盘软链）。12GB 卡用 offload=sequential 逐层 swap。组件常驻模型池，换采样参数不重装。走异步 /jobs。",
+  "version": "1.0.0",
+  "author": "flowx-team",
+  "tags": [
+    "moss",
+    "moss-image",
+    "inference"
+  ],
+  "icon": "🧱",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "server_op.py"
+  ],
+  "executor": {
+    "supportedTypes": [
+      "local",
+      "docker"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": true,
+      "description": "推理服务地址，如 http://192.168.1.100:8100",
+      "source": {
+        "nodeRef": "inference-ensure",
+        "output": "service_url",
+        "description": "推荐由健康检查节点输出提供"
+      }
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "Studio 宿主机侧可达的服务地址（留空则同 service_url）"
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "required": false,
+      "default": "MOSS-Image-SFT",
+      "description": "官方 Diffusers 仓库目录名（/models/moss-image/<model>/）"
+    },
+    {
+      "name": "transformer",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "transformer 子目录名（留空=用 model 目录的 transformer/）"
+    },
+    {
+      "name": "dtype",
+      "type": "string",
+      "required": false,
+      "default": "bf16",
+      "description": "权重精度 bf16/fp16/fp32"
+    },
+    {
+      "name": "offload",
+      "type": "string",
+      "required": false,
+      "default": "sequential",
+      "description": "offload 策略：sequential=逐层 swap（12GB 卡推荐）/ cuda=全量上卡（24GB+卡）/ none"
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "推理服务令牌（可空，默认读 INFERENCE_TOKEN）"
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "required": false,
+      "default": 3600,
+      "description": "job 超时秒数"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "required": false,
+      "default": 5,
+      "description": "轮询间隔秒数"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "transformer",
+      "type": "string",
+      "description": "TRANSFORMER 组件引用（供 moss-image-pipe）"
+    }
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 300,
+    "height": 380,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2",
+  "timeout": 3900,
+  "mock": {
+    "enabled": true,
+    "entry": "mock.py"
+  }
+}

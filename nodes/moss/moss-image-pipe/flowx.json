@@ -1,0 +1,139 @@
+{
+  "name": "moss-image-pipe",
+  "displayName": "MOSS-Image 管道组装",
+  "description": "MOSS-Image 管道组装（分离式装配最后一步）：transformer / text_encoder / vae → MOSSImagePipeline（模型仓库自带 custom pipeline）。lora 参数挂 LoRA（name@strength 逗号多挂；MOSS-Image-Edit = moss_image_edit_lora_rank_64_bf16.safetensors，merge 进 transformer 权重——挂后 gen 给 image 走指令编辑，不挂则走 i2i）。组件常驻模型池。走异步 /jobs。",
+  "version": "1.0.0",
+  "author": "flowx-team",
+  "tags": [
+    "moss",
+    "moss-image",
+    "inference"
+  ],
+  "icon": "🔧",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "server_op.py"
+  ],
+  "executor": {
+    "supportedTypes": [
+      "local",
+      "docker"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": true,
+      "description": "推理服务地址，如 http://192.168.1.100:8100",
+      "source": {
+        "nodeRef": "inference-ensure",
+        "output": "service_url",
+        "description": "推荐由健康检查节点输出提供"
+      }
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "Studio 宿主机侧可达的服务地址（留空则同 service_url）"
+    },
+    {
+      "name": "transformer",
+      "type": "string",
+      "required": true,
+      "description": "TRANSFORMER 组件引用（接 moss-image-transformer-load）",
+      "source": {
+        "nodeRef": "moss-image-transformer-load",
+        "output": "transformer"
+      }
+    },
+    {
+      "name": "text_encoder",
+      "type": "string",
+      "required": true,
+      "description": "TEXT_ENCODER 组件引用（接 moss-image-te-load）",
+      "source": {
+        "nodeRef": "moss-image-te-load",
+        "output": "text_encoder"
+      }
+    },
+    {
+      "name": "vae",
+      "type": "string",
+      "required": true,
+      "description": "VAE 组件引用（接 moss-image-vae-load）",
+      "source": {
+        "nodeRef": "moss-image-vae-load",
+        "output": "vae"
+      }
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "required": false,
+      "default": "MOSS-Image-SFT",
+      "description": "官方 Diffusers 仓库目录名（/models/moss-image/<model>/）"
+    },
+    {
+      "name": "lora",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "LoRA（name@strength 逗号多挂；<MOSS_DIR>/loras 下文件名。MOSS-Image-Edit 用 moss_image_edit_lora_rank_64_bf16.safetensors——挂后 gen 走 edit）"
+    },
+    {
+      "name": "lora_scale",
+      "type": "float",
+      "required": false,
+      "default": 1.0,
+      "description": "LoRA 默认强度"
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "推理服务令牌（可空，默认读 INFERENCE_TOKEN）"
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "required": false,
+      "default": 3600,
+      "description": "job 超时秒数"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "required": false,
+      "default": 5,
+      "description": "轮询间隔秒数"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "model",
+      "type": "string",
+      "description": "MOSS-Image MODEL 管道引用（供 moss-image-gen）"
+    }
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 300,
+    "height": 380,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.2",
+  "timeout": 3900,
+  "mock": {
+    "enabled": true,
+    "entry": "mock.py"
+  }
+}

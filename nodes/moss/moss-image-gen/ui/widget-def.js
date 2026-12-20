@@ -1,0 +1,23 @@
+const WIDGET_SPEC = {
+  icon: '🖼️',
+  title: 'MOSS-Image 生成',
+  fields: [
+    { key: 'prompt', label: '正向提示词（自然语言/tag/JSON Layout；edit=编辑指令）', kind: 'textarea' },
+    { key: 'negative_prompt', label: '负向提示词', kind: 'textarea' },
+    { key: 'mode', label: '模式（auto/t2i/i2i/edit）', kind: 'text', mono: true },
+    { key: 'steps', label: '步数（0=自动：50 / edit 30）', kind: 'number' },
+    { key: 'guidance_scale', label: 'CFG（0=自动：3.0 / edit 4.0）', kind: 'number' },
+    { key: 'width', label: '宽（16 倍数，0=自动）', kind: 'number' },
+    { key: 'height', label: '高（16 倍数，0=自动）', kind: 'number' },
+    { key: 'seed', label: '种子（-1=随机）', kind: 'number' },
+    { key: 'strength', label: 'i2i 重绘强度 0~1（-1=自动 0.6）', kind: 'number', advanced: true },
+    { key: 'ref_max_edge', label: 'edit 参考图长边上限（512 / 0=不缩放）', kind: 'number', advanced: true },
+    { key: 'ref_pixels', label: 'edit 参考图总像素（0=关）', kind: 'number', advanced: true },
+    { key: 'uncond_skip_layers', label: 'CFG 负分支跳层（22 / none）', kind: 'text', mono: true, advanced: true },
+    { key: 'slg_layers', label: 'SLG 跳层（空=关）', kind: 'text', mono: true, advanced: true },
+    { key: 'slg_scale', label: 'SLG 强度', kind: 'number', advanced: true },
+    { key: 'max_sequence_length', label: '文本最大 token（≤4096）', kind: 'number', advanced: true },
+    { key: 'num_images', label: '张数', kind: 'number', advanced: true },
+  ],
+  note: 'MOSS-Image：T2I / i2i / 指令编辑（edit 需 pipe 挂 MOSS-Image-Edit LoRA）',
+}

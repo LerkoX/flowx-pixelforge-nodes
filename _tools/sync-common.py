@@ -210,6 +210,10 @@ OP_FAMILIES = {
     "qwen_image.py": ["qwen-image-transformer-load", "qwen-image-te-load",
                       "qwen-image-vae-load", "qwen-image-pipe",
                       "qwen-image-gen"],
+    # MOSS-Image 图像族（OpenMOSS 5B 单流 DiT：T2I + i2i + Edit LoRA）：组件装配 + 生成
+    "moss_image.py": ["moss-image-transformer-load", "moss-image-te-load",
+                      "moss-image-vae-load", "moss-image-pipe",
+                      "moss-image-gen"],
     # tela 族（sfumato-ai/tela 裸金属 C++/CUDA H3 引擎 sidecar）：serve 生命周期
     # 管理 + 生成 + 编辑 + RefMod + 超分 + 显存释放，六节点共享同族文件
     "tela.py": ["tela-load", "tela-gen", "tela-free", "tela-refmod",

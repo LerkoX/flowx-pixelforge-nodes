@@ -48,7 +48,7 @@ import time
 from comfy_quant import (_sequential_offload)
 # --- 内联点结束 ---
 
-OP_VERSION = "52f7d8c3ccf0"
+OP_VERSION = "41e071f62a8d"
 OP_FAMILY = "moss_image"  # 必须等于本文件 stem（gate J 校验）
 
 MOSS_DIR = os.environ.get("MOSS_IMAGE_DIR", "/models/moss-image")
@@ -419,14 +419,134 @@ def _moss_mod(model):
 # 组件构建
 # ---------------------------------------------------------------------------
 
+def _peek_safetensors_keys(path, max_scan=None):
+    """读 safetensors 头部键列表（不载权重）。"""
+    import struct
+
+    with open(path, "rb") as f:
+        n = struct.unpack("<Q", f.read(8))[0]
+        header = json.loads(f.read(n))
+    header.pop("__metadata__", None)
+    return list(header.keys())
+
+
+def _materialize_meta(model):
+    """meta 初始化后的模型 → CPU 实张量（保留原本就非 meta 的 buffer）。
+
+    torch 2.13 不允许对 meta 参数直接 `.data = tensor`（incompatible
+    tensor type）——先 to_empty 再 copy_ 是稳妥路径。
+    """
+    keep = {name: buf for name, buf in model.named_buffers()
+            if buf.device.type != "meta"}
+    model = model.to_empty(device="cpu")
+    for name, buf in keep.items():
+        parent_path, _, attr = name.rpartition(".")
+        parent = model.get_submodule(parent_path) if parent_path else model
+        parent._buffers[attr] = buf
+    return model
+
+
+def _load_transformer_stream(path, mod, cfg_path, dt):
+    """Comfy-Org 单文件（q/k/v 融合为 proj.qkv.weight）→ 流式加载到
+    MOSSImageTransformer（meta 初始化，逐个张量赋值，不额外占一份 10GB）。
+
+    键名比对（真机 check_keys）：qkv 按行 chunk(3) 拆回 q/k/v 后与
+    diffusers 状态词典 463/463 全匹配（含 rope.bands）。
+    """
+    import torch
+    from safetensors import safe_open
+
+    cfg = {}
+    if os.path.isfile(cfg_path):
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+    old_dt = torch.get_default_dtype()
+    torch.set_default_dtype(dt)
+    try:
+        with torch.device("meta"):
+            tr = mod.MOSSImageTransformer(
+                dim=int(cfg.get("dim", 3072)),
+                ffn_dim=int(cfg.get("ffn_dim", 8192)),
+                num_heads=int(cfg.get("num_heads", 24)),
+                num_layers=int(cfg.get("num_layers", 42)),
+                text_dim=int(cfg.get("text_dim", 4096)),
+                freq_dim=int(cfg.get("freq_dim", 256)),
+                latent_channels=int(cfg.get("latent_channels", 128)),
+                rope_base=float(cfg.get("rope_base", 10000.0)))
+    finally:
+        torch.set_default_dtype(old_dt)
+    tr = _materialize_meta(tr.eval())
+    names = set(tr.state_dict().keys())
+    missing = set(names)
+    missing.discard("rope.bands")  # 派生 buffer，forward 会重算
+    n = 0
+    unexpected = []
+    with safe_open(path, framework="pt", device="cpu") as f:
+        for k in f.keys():
+            if k == "rope.bands":
+                continue
+            if k.endswith(".proj.qkv.weight"):
+                t = f.get_tensor(k)
+                base = k[:-len("qkv.weight")]
+                q, kk, v = t.chunk(3, dim=0)
+                for suf, sub in (("q.weight", q), ("k.weight", kk),
+                                 ("v.weight", v)):
+                    mk = base + suf
+                    if mk not in names:
+                        unexpected.append(mk)
+                        continue
+                    tr.get_parameter(mk).data.copy_(sub.to(dtype=dt))
+                    missing.discard(mk)
+                    n += 1
+                del t, q, kk, v
+                continue
+            if k not in names:
+                unexpected.append(k)
+                continue
+            tr.get_parameter(k).data.copy_(f.get_tensor(k).to(dtype=dt))
+            missing.discard(k)
+            n += 1
+    # rope.bands 重置为 fp32 派生值（不带入文件里的 buffer）
+    tr.rope.bands = tr.rope._default_bands(torch.device("cpu"))
+    if missing:
+        raise ValueError(
+            f"moss_image: transformer 缺 {len(missing)} 个权重键："
+            f"{sorted(missing)[:5]}")
+    print(f"[moss-image] transformer 流式加载 {n} 张量（Comfy 单文件，"
+          f"qkv 拆分；忽略 {len(unexpected)} 键）", flush=True)
+    return tr
+
+
 def _build_transformer(model, transformer="", dtype="bf16"):
     dt = _dtype(dtype)
     mod = _moss_mod(model)
     root = _model_root(model)
     path = _resolve_model_path(root, "transformer", transformer)
     _require_file(path, "transformer 目录")
-    tr = mod.MOSSImageTransformer.from_pretrained(path, torch_dtype=dt)
-    tr = tr.eval()
+    # 单文件（或目录里唯一的 symlink≥1 文件）且为 Comfy 融合 qkv 格式？
+    st_file = None
+    if os.path.isfile(path):
+        st_file = path
+    else:
+        cand = os.path.join(path, "diffusion_pytorch_model.safetensors")
+        if os.path.isfile(cand):
+            st_file = cand
+        else:
+            shards = sorted(f for f in os.listdir(path)
+                            if f.endswith(".safetensors"))
+            if len(shards) == 1:
+                st_file = os.path.join(path, shards[0])
+    tr = None
+    if st_file:
+        keys = set(_peek_safetensors_keys(st_file))
+        if any(k.endswith(".proj.qkv.weight") for k in keys):
+            tr = _load_transformer_stream(
+                st_file, mod, os.path.join(path, "config.json")
+                if os.path.isdir(path) else
+                os.path.join(root, "transformer", "config.json"), dt)
+    if tr is None:
+        tr = mod.MOSSImageTransformer.from_pretrained(path, torch_dtype=dt)
+        tr = tr.eval()
     n_meta = sum(1 for p in tr.parameters() if p.device.type == "meta")
     if n_meta:
         raise ValueError(
@@ -435,7 +555,130 @@ def _build_transformer(model, transformer="", dtype="bf16"):
     return tr, path
 
 
-def _build_text_encoder(model, text_encoder="", dtype="bf16"):
+def _load_te_stream(te_dir, wpath, dt):
+    """Comfy-Org 单文件 TE（键带 model. 前缀 + mtp.*）→ transformers
+    Qwen3_5Model 流式加载（meta 初始化）：剥 model. 前缀、跳 mtp.*、
+    忽略 lm_head.weight。"""
+    import torch
+    from safetensors import safe_open
+    from transformers import AutoConfig, AutoModel
+
+    cfg = AutoConfig.from_pretrained(te_dir)
+    old_dt = torch.get_default_dtype()
+    torch.set_default_dtype(dt)
+    try:
+        with torch.device("meta"):
+            try:
+                te = AutoModel.from_config(cfg, dtype=dt)
+            except TypeError:
+                te = AutoModel.from_config(cfg, torch_dtype=dt)
+    finally:
+        torch.set_default_dtype(old_dt)
+    te = _materialize_meta(te.eval())
+    names = set(te.state_dict().keys())
+    missing = set(names)
+    n = skipped = unexpected = 0
+    with safe_open(wpath, framework="pt", device="cpu") as f:
+        for k in f.keys():
+            mk = k
+            if mk.startswith("mtp."):
+                skipped += 1
+                continue
+            if mk.startswith("model."):
+                mk = mk[len("model."):]
+            if mk not in names:
+                unexpected += 1
+                if unexpected <= 5:
+                    print(f"[moss-image] te 忽略键 {k}", flush=True)
+                continue
+            t = f.get_tensor(k).to(dtype=dt)
+            try:
+                te.get_parameter(mk).data.copy_(t)
+            except AttributeError:
+                te.get_buffer(mk).data.copy_(t)
+            missing.discard(mk)
+            n += 1
+    if missing:
+        raise ValueError(
+            f"moss_image: text_encoder 缺 {len(missing)} 个权重键："
+            f"{sorted(missing)[:5]}")
+    print(f"[moss-image] text_encoder 流式加载 {n} 张量（跳过 mtp "
+          f"{skipped}，忽略 {unexpected}）", flush=True)
+    return te
+
+
+def _load_te_hybrid(te_dir, wpath, dt, device):
+    """TE 磁盘按需加载（官方 memory_offload.py 的 hybrid 路线，RAM 常驻≈0）。
+
+    meta 初始化模型（init_empty_weights include_buffers=False：buffer 正常
+    初始化、参数留在 meta）+ accelerate OffloadedWeightsLoader：每次某个
+    子模块 forward 前把该模块权重从 safetensors 读上卡、算完卸回 meta。
+    适配 Comfy-Org 单文件（键带 model. 前缀）与官方多分片目录两种布局。
+    """
+    import torch
+    from accelerate import init_empty_weights
+    from accelerate.hooks import (AlignDevicesHook, add_hook_to_module,
+                                  attach_align_device_hook)
+    from accelerate.utils import OffloadedWeightsLoader
+    from safetensors import safe_open
+    from transformers import AutoConfig, AutoModel
+
+    cfg = AutoConfig.from_pretrained(te_dir)
+    old_dt = torch.get_default_dtype()
+    torch.set_default_dtype(dt)
+    try:
+        with init_empty_weights(include_buffers=False):
+            try:
+                te = AutoModel.from_config(cfg, dtype=dt)
+            except TypeError:
+                te = AutoModel.from_config(cfg, torch_dtype=dt)
+    finally:
+        torch.set_default_dtype(old_dt)
+    te = te.eval()
+
+    # 扫全部 safetensors（单文件 or 多分片）建 name → 文件/键 索引
+    files = []
+    if wpath and os.path.isfile(wpath):
+        files = [wpath]
+    if not files and os.path.isdir(te_dir):
+        files = sorted(os.path.join(te_dir, f) for f in os.listdir(te_dir)
+                       if f.endswith(".safetensors"))
+    if not files:
+        raise ValueError(f"moss_image: TE 目录无 safetensors（{te_dir}）")
+    file_keys = {}
+    file_shapes = {}
+    for fp in files:
+        with safe_open(fp, framework="pt", device="cpu") as f:
+            for k in f.keys():
+                file_keys[k] = fp
+                file_shapes[k] = tuple(f.get_slice(k).get_shape())
+    index = {}
+    for name, p in te.named_parameters():
+        wk = None
+        for cand in (name, "model." + name):
+            if cand in file_keys:
+                wk = cand
+                break
+        if wk is None:
+            raise ValueError(f"moss_image: TE 权重缺 {name}")
+        if file_shapes[wk] != tuple(p.shape):
+            raise ValueError(
+                f"moss_image: TE 权重 shape 不符 {name}: {file_shapes[wk]}"
+                f" != {tuple(p.shape)}")
+        index[name] = {"safetensors_file": file_keys[wk],
+                       "weight_name": wk,
+                       "dtype": str(p.dtype).removeprefix("torch.")}
+    weights = OffloadedWeightsLoader(index=index, device="cpu")
+    add_hook_to_module(te, AlignDevicesHook(io_same_device=True), append=True)
+    attach_align_device_hook(te, execution_device=device, offload=True,
+                             offload_buffers=False, weights_map=weights)
+    print(f"[moss-image] text_encoder hybrid offload（磁盘按需读，"
+          f"{len(index)} 个权重，RAM≈0）", flush=True)
+    return te
+
+
+def _build_text_encoder(model, text_encoder="", dtype="bf16",
+                        hybrid=False, device=None):
     from transformers import AutoModel, AutoTokenizer
 
     root = _model_root(model)
@@ -444,13 +687,32 @@ def _build_text_encoder(model, text_encoder="", dtype="bf16"):
     _require_file(te_dir, "text_encoder 目录")
     _require_file(tok_dir, "tokenizer 目录")
     dt = _dtype(dtype)
-    try:
-        te = AutoModel.from_pretrained(te_dir, dtype=dt)
-    except TypeError:
-        te = AutoModel.from_pretrained(te_dir, torch_dtype=dt)
-    te = te.eval()
+    wpath = os.path.join(te_dir, "model.safetensors")
+    use_stream = False
+    if os.path.isfile(wpath) and os.path.isfile(
+            os.path.join(te_dir, "config.json")):
+        try:
+            keys = _peek_safetensors_keys(wpath)
+            use_stream = any(k.startswith("model.") for k in keys[:50])
+        except Exception:  # noqa: BLE001
+            use_stream = False
+    if hybrid:
+        if device is None:
+            import torch
+            device = torch.device(
+                "cuda" if torch.cuda.is_available() else "cpu")
+        te = _load_te_hybrid(te_dir, wpath if os.path.isfile(wpath) else "",
+                             dt, device)
+    elif use_stream:
+        te = _load_te_stream(te_dir, wpath, dt)
+    else:
+        try:
+            te = AutoModel.from_pretrained(te_dir, dtype=dt)
+        except TypeError:
+            te = AutoModel.from_pretrained(te_dir, torch_dtype=dt)
+        te = te.eval()
     n_meta = sum(1 for p in te.parameters() if p.device.type == "meta")
-    if n_meta:
+    if n_meta and not hybrid:
         raise ValueError(
             f"moss_image: text_encoder 加载后仍有 {n_meta} 个 meta 参数")
     tokenizer = AutoTokenizer.from_pretrained(tok_dir)
@@ -874,9 +1136,9 @@ def register(registry):
         outputs={"text_encoder": "TEXT_ENCODER"},
         description="MOSS-Image 文本编码器（Qwen3.5-9B，bf16 ≈16.8GB，"
                     "transformers AutoModel）+ Qwen2Tokenizer。12GB 卡用 "
-                    "offload=sequential。")
+                    "offload=sequential / hybrid（默认，磁盘按需读，RAM≈0）。")
     def _op_te_load(model=DEFAULT_MODEL, text_encoder="", dtype="bf16",
-                    offload="sequential"):
+                    offload="hybrid"):
         import torch
 
         key = f"moss-image:te:{model}|{text_encoder}|{dtype}|{offload}"
@@ -886,10 +1148,17 @@ def register(registry):
                 models._last_used[key] = time.time()
                 return {"text_encoder": models._pipes[key]}
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        te, tokenizer, src = _build_text_encoder(model, text_encoder, dtype)
-        te = _offload(te, device, offload, "text_encoder")
-        _budget_mode = "sequential" if str(offload).lower() in ("none", "") \
-            else offload
+        mode = str(offload or "hybrid").lower()
+        if mode == "hybrid":
+            te, tokenizer, src = _build_text_encoder(
+                model, text_encoder, dtype, hybrid=True, device=device)
+            _budget_mode = "sequential"
+        else:
+            te, tokenizer, src = _build_text_encoder(
+                model, text_encoder, dtype)
+            te = _offload(te, device, offload, "text_encoder")
+            _budget_mode = "sequential" \
+                if mode in ("none", "") else mode
         return {"text_encoder": _register(
             key, {"model": te, "tokenizer": tokenizer}, _size(src),
             "Qwen3_5Model", offload_mode=_budget_mode)}
@@ -943,6 +1212,11 @@ def register(registry):
         mod = _moss_mod(model)
         scheduler = _scheduler_from_dir(model, mod)
         tr = tr_info["model"]
+        if not lora and getattr(tr, "_moss_merged_lora", None):
+            raise ValueError(
+                "moss_image.pipe: 当前 transformer 已合并过 edit LoRA"
+                "（merge 不可逆）——要跑纯 T2I/i2i 请重启推理服务清模型缓存"
+                "或重新加载 transformer；或在此 pipe 显式传相同 lora 参数")
         lora_names = []
         if lora:
             root = _model_root(model)

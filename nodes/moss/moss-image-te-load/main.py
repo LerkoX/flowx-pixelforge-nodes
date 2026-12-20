@@ -16,7 +16,7 @@ def main():
         "model": param("model", "MOSS-Image-SFT"),
         "text_encoder": param("text_encoder", ""),
         "dtype": param("dtype", "bf16"),
-        "offload": param("offload", "sequential"),
+        "offload": param("offload", "hybrid"),
     }
 
     t0 = time.time()

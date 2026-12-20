@@ -68,8 +68,8 @@
       "name": "offload",
       "type": "string",
       "required": false,
-      "default": "sequential",
-      "description": "offload 策略：sequential=逐层 swap / cuda=全量上卡 / none"
+      "default": "hybrid",
+      "description": "offload 策略：hybrid=磁盘按需读权重（默认，RAM≈0，32GB 内存机必需）/ sequential=CPU 常驻逐层 swap（16.8GB RAM）/ cuda / none"
     },
     {
       "name": "service_token",

@@ -61,7 +61,15 @@ def _register_inflight(base, job_id, tok):
                       flush=True)
         sys.exit(128 + signum)
 
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    # 信号集合按平台可用性取：SIGHUP 只在 POSIX 存在（Windows 没有），
+    # 直接写 signal.SIGHUP 会在**取属性时**就 AttributeError（循环里的 try
+    # 只能兜住注册失败，兜不住属性查找）——Windows 上节点一提交远程任务就崩。
+    sigs = [signal.SIGTERM, signal.SIGINT]
+    for name in ("SIGHUP",):
+        sig = getattr(signal, name, None)
+        if sig is not None:
+            sigs.append(sig)
+    for sig in sigs:
         try:
             signal.signal(sig, _on_signal)
         except (ValueError, OSError, AttributeError):

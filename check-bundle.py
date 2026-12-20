@@ -50,7 +50,14 @@ LOCAL_ONLY = {"save-image", "save-video", "load-image", "mask-paint",
               # human-confirm 本地文件信箱，不依赖推理服务/docker
               "mm-account", "mm-file-upload", "mm-image-edit",
               "mm-image-generate", "mm-stt", "mm-tts", "mm-video-generate",
-              "mm-video-query", "human-confirm"}
+              "mm-video-query", "human-confirm",
+              # 声明 supportedTypes=[local] 的本地节点（读/写本机文件或本机
+              # ffmpeg/PIL 链，不伪装可 docker）：曾因不在本集合被 sync 写上
+              # image/bundled ⇒ Studio 节点卡片「声明不一致」告警
+              "local-tts", "checkpoint-restore", "checkpoint-save", "echo-node",
+              "env-dump", "load-audio", "vram-policy", "beautify-batch",
+              "grid-picker", "h3-prompt-builder", "tela-lora", "audio-replace",
+              "video-compare", "video-concat", "video-crop", "video-last-frame"}
 
 # 已删除的 Studio 业务端点（去业务耦合：4 个业务端点 → 2 个通用代理）：
 # widget 里再引用就是指向 404 的死链接，第三方 API 路径语义必须自持。
@@ -136,6 +143,20 @@ def check_flowx_json_schema(root: pathlib.Path):
             errs.append(f"{node}: parameters 名字重复 {sorted(dup)}")
         if any(not n for n in names):
             errs.append(f"{node}: parameters 有空 name")
+        # 执行器声明自洽（与 Studio NodeCard executorCheck 同口径）：
+        # supportedTypes 不含 docker 却写 image/bundled、或 preferredType 不在
+        # supportedTypes 内 ⇒ 节点管理页直接显示「声明不一致」
+        ex = d.get("executor") or {}
+        types = list(ex.get("supportedTypes") or [])
+        if not types and ex.get("type"):
+            types = [ex["type"]]
+        has_docker = any(t in ("docker", "k8s") for t in types)
+        if not has_docker and (ex.get("bundled") or d.get("image")):
+            errs.append(f"{node}: 声明了 bundled/image 但 supportedTypes 不含 docker"
+                        f"（声明互相矛盾；types={types} image={d.get('image')!r}）")
+        pref = ex.get("preferredType") or ""
+        if pref and pref not in types:
+            errs.append(f"{node}: preferredType={pref!r} 不在 supportedTypes={types} 内")
     return errs, warns
 
 

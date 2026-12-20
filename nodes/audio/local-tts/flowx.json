@@ -137,10 +137,8 @@
     "supportedTypes": [
       "local"
     ],
-    "preferredType": "local",
-    "bundled": true
+    "preferredType": "local"
   },
-  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.3",
   "mock": {
     "enabled": true,
     "entry": "mock.py"

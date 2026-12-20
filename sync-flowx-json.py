@@ -22,7 +22,14 @@ LOCAL_ONLY = {"save-image", "save-video", "load-image", "load-video", "mask-pain
               # human-confirm 本地文件信箱，不依赖推理服务/docker
               "mm-account", "mm-file-upload", "mm-image-edit",
               "mm-image-generate", "mm-stt", "mm-tts", "mm-video-generate",
-              "mm-video-query", "human-confirm"}
+              "mm-video-query", "human-confirm",
+              # 声明 supportedTypes=[local] 的本地节点（读/写本机文件或本机
+              # ffmpeg/PIL 链，不伪装可 docker）：曾因不在本集合被 sync 写上
+              # image/bundled ⇒ Studio 节点卡片「声明不一致」告警
+              "local-tts", "checkpoint-restore", "checkpoint-save", "echo-node",
+              "env-dump", "load-audio", "vram-policy", "beautify-batch",
+              "grid-picker", "h3-prompt-builder", "tela-lora", "audio-replace",
+              "video-compare", "video-concat", "video-crop", "video-last-frame"}
 
 root = pathlib.Path(__file__).parent
 tag = "lerkobba/flowx-pixelforge-nodes:v" + (root / "BUNDLE_VERSION").read_text().strip()

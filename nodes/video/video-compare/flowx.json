@@ -110,8 +110,6 @@
     "supportedTypes": [
       "local"
     ],
-    "preferredType": "local",
-    "bundled": true
-  },
-  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.3"
+    "preferredType": "local"
+  }
 }

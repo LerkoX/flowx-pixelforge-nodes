@@ -100,7 +100,7 @@
     "collapsed": false,
     "apiVersion": 1
   },
-  "timeout": 300,
+  "timeout": 1800,
   "executor": {
     "supportedTypes": [
       "local"

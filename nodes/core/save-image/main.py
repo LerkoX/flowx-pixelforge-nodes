@@ -22,7 +22,9 @@ def main():
     index = param("index", 0, int)
     tok = token()
 
-    data = get_bytes(url, f"/images/{image_id}?index={index}", tok, timeout=300)
+    # 超时与大图体量匹配：4× RealESRGAN 输出可达 5760×7680 ≈ 58MB PNG，
+    # 走 Tailscale/公网隧道只有 ~90KB/s ⇒ 300s 必然超时（exec 2493 实证）。
+    data = get_bytes(url, f"/images/{image_id}?index={index}", tok, timeout=1800)
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, f"{prefix}_{time.strftime('%Y%m%d_%H%M%S')}.png")
     with open(path, "wb") as f:

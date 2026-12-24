@@ -1,3 +1,6 @@
+# 2026-12-24 pascal 栈（GTX 1080 / 16GB 主机）低内存 GGUF 加载修正：
+#   旧实现 from_config + load_gguf_checkpoint 会先物化 12B bf16 空壳(~24GB)
+#   → 内存爆「Unable to allocate」；改走 diffusers 量化 from_single_file。
 """FLUX 细分节点链服务端算子插件（ComfyUI 风格组件级编排，随节点包自注册）。
 
 与旧聚合插件（flux.load/flux.encode/flux.sample 单管 FluxPipeline）的区别：
@@ -45,7 +48,7 @@ img2img（latent + denoise<1）实现要点（对拍 diffusers 0.35.2 源码）�
 # 注册名统一改写为 "<基名>@<OP_VERSION>"（族内 register() 调用不用改），
 # OP_VERSION 由 nodes/_tools/sync-common.py 依本文件内容自动改写（幂等），禁止手改。
 # 改过实现的族 ⇒ 换名换文件 ⇒ 新旧版本在服务端并存、互不顶替（旧版顶不掉新版）。
-OP_VERSION = "f09c717b7e18"
+OP_VERSION = "5449b33a89a5"
 OP_FAMILY = "flux"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -693,33 +696,20 @@ def register(registry):
             return {"model": _register(key, tr, est,
                                        "FluxTransformer2DModel(safetensors)")}
         quant = GGUFQuantizationConfig(compute_dtype=_FLUX_DTYPES[dt])
-        # 注意：量化加载**必须**保持 low_cpu_mem_usage=True（diffusers 会抛
+        # **低内存 GGUF 加载（2026-12-24 pascal 栈 16GB 主机修正）**：
+        # 旧实现 from_config + load_gguf_checkpoint 全量 state_dict，峰值内存 =
+        # 12B 参数 bf16 真实空壳(~24GB) + 量化权重(6.8GB) → 16GB 机器直接
+        # numpy "Unable to allocate ..." 爆掉（exec 2574 实测）。
+        # 改回 diffusers 量化路径 from_single_file：init_empty_weights(meta)
+        # 空壳 + 按 tensor 反量化，峰值 ≈ 权重体积 + 单 tensor 临时缓冲
+        # （旧版实现，已在同机验证 unet_load 565s 成功）。
+        # 注意：量化路径**必须**保持 low_cpu_mem_usage=True（diffusers 会抛
         # "low_cpu_mem_usage cannot be False when using quantization"）。
-        # 之前报的 "Cannot copy out of meta tensor" 根因不在加载参数，
-        # 而是 **transformer/config.json 多了 axes_dims_rope / out_channels
-        # 两个字段**，导致结构不匹配、GGUF 权重没灌进去、参数留在 meta。
-        # 现改用官方 config（从已验证可用的 1080 机器同步，见 AGENTS.md）。
-        # **GGUF meta 物化（2026-11-20）**：from_single_file 的 GGUF 加载
-        # 参数始终在 meta（diffusers 量化路径强制 init_empty_weights）。
-        # 改 BitsAndBytesConfig（8-bit，与 GGUF 不同量化路径，避免 meta）。
-        from transformers import BitsAndBytesConfig
-        from diffusers import FluxTransformer2DModel as _FT2D
-        import json as _json
-        with open(os.path.join(tr_cfg_dir, "config.json")) as _f:
-            _cfg = _json.load(_f)
-        tr = _FT2D.from_config(_cfg, torch_dtype=_FLUX_DTYPES[dt])
-        from diffusers.models.model_loading_utils import load_gguf_checkpoint
-        _sd = load_gguf_checkpoint(tr_path, return_tensors=True)
-        tr.load_state_dict(_sd, assign=True)
-        # **剩余 meta 物化（2026-11-20，PR #13117 手动实现）**：
-        # 不在 checkpoint 里的参数（RoPE inv_freq 等）仍在 meta。
-        # to_empty 物化到 CPU。
-        _meta = [n for n, p in tr.named_parameters() if p.device.type == "meta"]
-        if _meta:
-            print(f"[flux] 物化 {len(_meta)} 个剩余 meta 参数", flush=True)
-            tr = tr.to_empty(device="cpu")
-        print(f"[flux] transformer {transformer} dtype={dt} "
-              f"{time.time()-t0:.1f}s", flush=True)
+        tr = FluxTransformer2DModel.from_single_file(
+            tr_path, config=tr_cfg_dir,
+            quantization_config=quant, torch_dtype=_FLUX_DTYPES[dt])
+        print(f"[flux] transformer {transformer} (GGUF low-mem) "
+              f"dtype={dt} {time.time()-t0:.1f}s", flush=True)
         est = os.path.getsize(tr_path)
         return {"model": _register(key, tr, est, "FluxTransformer2DModel(GGUF)")}
 

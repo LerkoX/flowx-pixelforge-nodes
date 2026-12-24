@@ -23,7 +23,7 @@ hires fix 走 image.upscale/latent.upscale + sd.sample(denoise<1) 重采样精�
 # 注册名统一改写为 "<基名>@<OP_VERSION>"（族内 register() 调用不用改），
 # OP_VERSION 由 nodes/_tools/sync-common.py 依本文件内容自动改写（幂等），禁止手改。
 # 改过实现的族 ⇒ 换名换文件 ⇒ 新旧版本在服务端并存、互不顶替（旧版顶不掉新版）。
-OP_VERSION = "30ed476b21d4"
+OP_VERSION = "f174f5ee2fcc"
 OP_FAMILY = "upscale"  # 必须等于本文件 stem（gate J 校验）；落盘名 <OP_FAMILY>_<OP_VERSION>.py
 
 
@@ -43,7 +43,13 @@ import os
 
 from PIL import Image
 
-UPSCALE_DIR = os.environ.get("UPSCALE_MODELS_DIR", "/models")
+# 模型目录解析：显式 UPSCALE_MODELS_DIR > 通用 MODELS_DIR > Linux 默认 /models。
+# ⚠️ Windows 原生部署坑（2026-12-22 exec 2493 实证）：服务端跑在 Windows 上
+# （MODELS_DIR=D:\flowx-data\models），而 "/models" 在 Windows 解析成 "C:\models"
+# ——不存在 ⇒ 权重明明在 MODELS_DIR 下也报 "upscale model ... not found in /models"。
+# 现在跟随 MODELS_DIR，Linux 容器（MODELS_DIR=/var/lib/.../models）与 Windows 通吃。
+UPSCALE_DIR = (os.environ.get("UPSCALE_MODELS_DIR")
+               or os.environ.get("MODELS_DIR") or "/models")
 
 _MODELS = {}  # resolved_path -> UpscaleHandle 进程级常驻
 

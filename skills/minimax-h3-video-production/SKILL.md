@@ -49,6 +49,7 @@ token/帧 = (W/16) × (H/16)。H3 是时序注意力，token 随帧数线性叠�
 | **后段还挂着缆索/管子** | **末帧图本身带缆索**，模型把首帧的缆索"拉长"成垂线；prompt 写死无效 | 换一张**背后彻底干净**的末帧（H3-Image 生成，front three-quarter view + back completely bare + no cables/pipes/hoses/wires） |
 | **镜头乱甩 / 主体出画** | 让模型拍"静止"就会重新构图（它没有静止长镜头的先验） | 静止段必须配一个微动作（"shifting its weight slightly as the last cable pulls free"）；或改用 FL2VA 连续运动代替"停住再动" |
 | **切不到地面 / 换不了机位** | 首帧接续（I2VA/FL2VA 的 image）**不换机位**——首帧是井内仰视，模型就一路井内仰视 | 换场景要给**末帧**（FL2VA），不要指望模型自己切；同一段内写 `[Shot 1]/[Shot 2]` 可以切，但换镜瞬间常伴随主体出画 |
+| **穿模**（机甲嵌进井口/墙体/栏杆） | 末帧里主体与结构**重叠**（机甲正压在圆环上）→ 插值路径把两者叠在一起 | 末帧让主体与结构**彻底分离**（机甲站在开阔地、井口退到远处一侧、中间留空地）；prompt 追加 `never intersecting, clipping or passing through the concrete rim, the gantry beams or any structure, its silhouette always fully separated from the building` |
 | **跑到一半报 object not found / 组件失效** | 服务端对象 TTL（`OBJECT_TTL_ORPHAN_SECONDS`，默认 1800s）会回收无人引用的组件对象 | 失败后**从第一个 loader 重跑整链**（`execution continue --from <第一个 loader> --file <yaml>`），不要只重跑失败节点 |
 
 ## 3. 配套首末帧 + 续拍接续（这一段是全流程的关键）

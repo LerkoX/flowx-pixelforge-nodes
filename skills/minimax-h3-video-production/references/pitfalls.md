@@ -73,3 +73,16 @@ object 'xxx' not found：已过期淘汰（kind=MODEL producer=minimax.h3.pipe@�
 3. 媒体对象（COND/LATENT/IMAGE）可开对象磁盘缓存保命：`POST /objects/disk-cache {"enabled":true}`
 
 **别再踩**：`--from` 指向某个 loader 时，它上游那些"SUCCESS 但已过期"的组件不会自动重建 → 从**第一个** loader 起。
+
+## 6. 穿模（主体嵌进结构里）
+
+**认出它**：升井段落里机甲下半身"陷进"井口圆环/墙体/栏杆里，边缘互相穿插。
+
+**为什么**：**末帧里主体与结构重叠**。上一版末帧机甲正好压在井口圆环上 → 插值路径必须同时满足"机甲在环内"与"机甲在环外且站在地上"，于是中间帧把两者叠穿。
+
+**修法**：
+1. **末帧让主体与结构彻底分离**：机甲站在**开阔空地**上，井口退到**远处一侧**，中间留一段空地（prompt：`well clear of the circular mouth of the launch silo which stands far behind and to one side in the distance, a wide band of empty concrete between the machine and the silo structure so that nothing at all overlaps the mecha`）
+2. prompt 追加穿插约束：`never intersecting, clipping or passing through the concrete rim, the gantry beams or any structure, its silhouette always fully separated from the building with clear space around it`
+3. 注意与「形变」的平衡：末帧可以换背景（分离），但**机位、主体比例、姿态要保持与首帧一致**，否则形变回来
+
+**别再踩**：末帧"构图好看但主体压在结构上"是穿模的直接来源——检查末帧时先看主体与背景有没有重叠。

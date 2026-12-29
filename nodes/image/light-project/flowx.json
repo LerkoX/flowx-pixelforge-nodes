@@ -1,8 +1,8 @@
 {
   "name": "light-project",
   "displayName": "光斑投影（Gobo）",
-  "description": "把光源图案按受光区投影到底图上：底图 IMAGE + 受光区蒙版 region（白=被照到）+ 图案（上传 pattern 图，或程序生成菱形网格 grid=grid，斗笠网眼）→ 叠加光斑（screen/add/softlight）。用于补 SD/FLUX 系画不出的高频局部光影（实测：SD1.5/SDXL/FLUX 文生图全部画不出斗笠网眼投下的菱形网格光斑，IP-Adapter 也不行）。服务端插件 light_project.py 为唯一实现来源（只用 PIL+numpy，无需 GPU）",
-  "version": "1.0.0",
+  "description": "把光源图案按受光区投影到底图上：底图 IMAGE + 受光区蒙版 region（白=被照到）+ 图案（上传 pattern 图，或程序生成菱形网格 grid=grid，斗笠网眼）→ 叠加光斑（screen/add/softlight）。用于补 SD/FLUX 系画不出的高频局部光影（实测：SD1.5/SDXL/FLUX 文生图 + IP-Adapter 全部画不出斗笠网眼投下的菱形网格光斑）。节点 UI 支持直接在画布上手绘受光区（笔刷/矩形/橡皮）与前后对比。服务端插件 light_project.py 为唯一实现来源（只用 PIL+numpy，无需 GPU）",
+  "version": "1.1.0",
   "author": "flowx-team",
   "tags": [
     "sd",
@@ -16,7 +16,8 @@
   "files": [
     "flowx_client.py",
     "executor_base.py",
-    "server_op.py"
+    "server_op.py",
+    "image_io.py"
   ],
   "parameters": [
     {
@@ -72,6 +73,36 @@
       "description": "光斑图案蒙版对象 ID（白=透光孔；留空则看 grid 参数）",
       "required": false,
       "default": ""
+    },
+    {
+      "name": "image_path",
+      "type": "string",
+      "default": "",
+      "description": "本地底图路径（无上游 image 时节点侧上传；可在 UI 里「📁 选择文件」）",
+      "required": false
+    },
+    {
+      "name": "region_path",
+      "type": "string",
+      "default": "",
+      "description": "本地受光区蒙版 PNG 路径（无上游 region 时节点侧上传；白=受光）",
+      "required": false
+    },
+    {
+      "name": "strokes_json",
+      "type": "string",
+      "default": "",
+      "description": "手绘受光区笔画（内联 JSON，兼容旧写法；新写法走 strokes_ref）",
+      "required": false,
+      "advanced": true
+    },
+    {
+      "name": "strokes_ref",
+      "type": "string",
+      "default": "",
+      "description": "手绘受光区笔画文件路径（UI 手绘后自动落盘写入此参数）",
+      "required": false,
+      "advanced": true
     },
     {
       "name": "grid",
@@ -233,5 +264,12 @@
     "preferredType": "docker",
     "bundled": true
   },
-  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.3"
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.3",
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 300,
+    "height": 520,
+    "collapsed": false,
+    "apiVersion": 1
+  }
 }

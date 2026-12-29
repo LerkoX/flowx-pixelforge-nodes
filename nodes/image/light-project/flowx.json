@@ -1,0 +1,237 @@
+{
+  "name": "light-project",
+  "displayName": "光斑投影（Gobo）",
+  "description": "把光源图案按受光区投影到底图上：底图 IMAGE + 受光区蒙版 region（白=被照到）+ 图案（上传 pattern 图，或程序生成菱形网格 grid=grid，斗笠网眼）→ 叠加光斑（screen/add/softlight）。用于补 SD/FLUX 系画不出的高频局部光影（实测：SD1.5/SDXL/FLUX 文生图全部画不出斗笠网眼投下的菱形网格光斑，IP-Adapter 也不行）。服务端插件 light_project.py 为唯一实现来源（只用 PIL+numpy，无需 GPU）",
+  "version": "1.0.0",
+  "author": "flowx-team",
+  "tags": [
+    "sd",
+    "inference",
+    "image",
+    "light"
+  ],
+  "icon": "🔦",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "executor_base.py",
+    "server_op.py"
+  ],
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "description": "推理服务地址（docker 执行器用容器内网 http://172.17.0.1:8100）",
+      "required": true,
+      "source": {
+        "nodeRef": "inference-ensure",
+        "output": "service_url",
+        "description": "推荐由健康检查节点输出提供"
+      }
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "description": "Studio 宿主机侧（画布）可达的服务地址（预览帧/回放中转用），留空同 service_url",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "description": "推理服务令牌（可空，默认读 INFERENCE_TOKEN）",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "image",
+      "type": "string",
+      "description": "底图对象 ID（vae-decode / load-image 的 image 输出）",
+      "required": true,
+      "source": {
+        "nodeRef": "vae-decode",
+        "output": "image",
+        "description": "推荐由 vae-decode 的 image 输出提供"
+      }
+    },
+    {
+      "name": "region",
+      "type": "string",
+      "description": "受光区蒙版对象 ID（白=会被光斑照到的区域，如脸颊/手背/桌面；可由 mask-paint / SAM3 分割产出）",
+      "required": true,
+      "source": {
+        "nodeRef": "load-image",
+        "output": "image",
+        "description": "推荐由 load-image 上传蒙版图提供"
+      }
+    },
+    {
+      "name": "pattern",
+      "type": "string",
+      "description": "光斑图案蒙版对象 ID（白=透光孔；留空则看 grid 参数）",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "grid",
+      "type": "string",
+      "description": "程序生成图案：none（默认）/ grid（菱形网格=斗笠网眼，优先于无 pattern 时生效）",
+      "required": false,
+      "default": "none"
+    },
+    {
+      "name": "grid_period",
+      "type": "float",
+      "description": "菱形网格周期（像素，越小网眼越密；默认 26）",
+      "required": false,
+      "default": 46
+    },
+    {
+      "name": "grid_gap",
+      "type": "float",
+      "description": "菱形孔占空比 0~1（默认 0.55，即孔比骨架宽）",
+      "required": false,
+      "default": 0.45
+    },
+    {
+      "name": "grid_angle",
+      "type": "float",
+      "description": "菱形网格角度（度，0=正交菱形）",
+      "required": false,
+      "default": 45
+    },
+    {
+      "name": "color",
+      "type": "string",
+      "description": "光色：HEX（如 #FFD9A8）或预设 warm(暖金)/sunset(黄昏橙)/moon(冷月蓝)/fire(炉火橙)/green/white",
+      "required": false,
+      "default": "warm"
+    },
+    {
+      "name": "opacity",
+      "type": "float",
+      "description": "光强 0~1（默认 0.75）",
+      "required": false,
+      "default": 0.6
+    },
+    {
+      "name": "blur",
+      "type": "float",
+      "description": "柔边半径（像素，越大光斑越虚；默认 6）",
+      "required": false,
+      "default": 2.5
+    },
+    {
+      "name": "angle",
+      "type": "float",
+      "description": "图案旋转角（度）",
+      "required": false,
+      "default": 0
+    },
+    {
+      "name": "scale",
+      "type": "float",
+      "description": "图案密度缩放（>1 纹理更密，<1 更疏）",
+      "required": false,
+      "default": 1
+    },
+    {
+      "name": "offset_x",
+      "type": "float",
+      "description": "投影水平偏移（像素，正=向右）",
+      "required": false,
+      "default": 0
+    },
+    {
+      "name": "offset_y",
+      "type": "float",
+      "description": "投影垂直偏移（像素，正=向下）",
+      "required": false,
+      "default": 0
+    },
+    {
+      "name": "perspective",
+      "type": "float",
+      "description": "投影梯形强度 0~1（上边收缩，模拟斜射光；默认 0.35）",
+      "required": false,
+      "default": 0.45
+    },
+    {
+      "name": "falloff",
+      "type": "float",
+      "description": "径向衰减 0~1（离受光区中心越远越弱；默认 0.35）",
+      "required": false,
+      "default": 0.5
+    },
+    {
+      "name": "mode",
+      "type": "string",
+      "description": "混合方式：screen(默认，最自然)/add(加光)/softlight(柔光)",
+      "required": false,
+      "default": "screen"
+    },
+    {
+      "name": "invert_region",
+      "type": "integer",
+      "description": "受光区反相 0/1（默认 0）",
+      "required": false,
+      "default": 0
+    },
+    {
+      "name": "region_blur",
+      "type": "float",
+      "default": 8,
+      "description": "受光区边缘羽化半径（像素，默认 8；消除蒙版硬边，让光斑自然融进画面）",
+      "required": false
+    },
+    {
+      "name": "luminance_weight",
+      "type": "float",
+      "default": 0.5,
+      "description": "光斑按底图亮度加权的程度 0~1（0=均匀叠加显贴纸感；1=只落在亮部，更贴合真实受光关系；默认 0.5）",
+      "required": false
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "description": "job 超时秒数（默认 600）",
+      "required": false,
+      "default": 600
+    }
+  ],
+  "outputs": [
+    {
+      "name": "image",
+      "type": "string",
+      "description": "叠加光斑后的图像对象 ID"
+    },
+    {
+      "name": "width",
+      "type": "integer",
+      "description": "结果宽度（像素）"
+    },
+    {
+      "name": "height",
+      "type": "integer",
+      "description": "结果高度（像素）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "mock": {
+    "enabled": true,
+    "entry": "mock.py"
+  },
+  "timeout": 900,
+  "executor": {
+    "supportedTypes": [
+      "local",
+      "docker"
+    ],
+    "preferredType": "docker",
+    "bundled": true
+  },
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.3"
+}

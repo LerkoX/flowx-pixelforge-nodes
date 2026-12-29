@@ -153,6 +153,8 @@ OP_FAMILIES = {
     "tripo_sr.py": ["tripo-sr"],
     "zero123.py": ["zero123"],
     "video_enhance.py": ["video-enhance"],
+    # 光斑投影族（gobo）：底图+受光区+图案 → 叠加光斑（PIL+numpy，无需 GPU）
+    "light_project.py": ["light-project"],
     # G1 抠图族（B2，dev-plan §48）：BiRefNet 抠图（变换沿 refine/composite 走节点侧 PIL）
     "matting.py": ["matting-birefnet"],
     # G6 人脸修复族（B2，dev-plan §48）：spandrel GFPGAN/RestoreFormer + insightface 检测

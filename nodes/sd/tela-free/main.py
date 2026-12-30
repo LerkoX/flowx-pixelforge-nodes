@@ -10,7 +10,11 @@ def main():
 
     ensure_plugin(url, "tela.free", tok=tok)
 
-    jid = submit_job(url, {"name": "tela.free", "inputs": {}}, tok)
+    inputs = {}
+    port = param("port", 0, int)
+    if port:
+        inputs["port"] = port
+    jid = submit_job(url, {"name": "tela.free", "inputs": inputs}, tok)
     result = wait_job(url, jid, tok,
                       timeout=param("job_timeout", 300, int),
                       poll=param("poll_interval", 5, int))

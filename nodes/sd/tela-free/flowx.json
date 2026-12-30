@@ -27,6 +27,12 @@
       "description": "Studio 宿主机侧可达地址（留空同 service_url）"
     },
     {
+      "name": "port",
+      "type": "integer",
+      "default": 0,
+      "description": "要释放的 tela serve 端口；0=释放全部已登记实例（通常只有一个）"
+    },
+    {
       "name": "service_token",
       "type": "string",
       "required": false,

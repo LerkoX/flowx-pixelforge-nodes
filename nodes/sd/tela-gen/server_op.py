@@ -70,6 +70,7 @@ import os
 import random
 import re
 import shlex
+import shutil
 import subprocess
 import time
 import urllib.error
@@ -77,7 +78,7 @@ import urllib.request
 
 # --- F1 族版本化（dev-plan §47）：算子身份 = 实现内容 ------------------------
 # OP_VERSION 由 nodes/_tools/sync-common.py 依本文件内容自动改写（幂等），禁止手改。
-OP_VERSION = "0a862373d856"
+OP_VERSION = "209b699a448d"
 OP_FAMILY = "tela"  # 必须等于本文件 stem（gate J 校验）
 
 
@@ -105,23 +106,90 @@ LOG_FILE = os.path.join(TELA_STATE_DIR, "log", "tela-serve.log")
 TMP_ROOT = os.path.join(TELA_STATE_DIR, "tmp", "tela")
 _DEFAULT_PORT = 8765
 _REFMOD_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
+# 临时产物清理阈值（秒）：tela 输出 mp4 入库时拷贝后即删源，残余 png/wav 与
+# 空目录最多留这么久（旧默认 7200s 太长，100GB 盘容易吃紧）。
+TMP_MAX_AGE = float(os.environ.get("TELA_TMP_MAX_AGE", "600"))
+# tela.load 前的最小可用磁盘（MB）：vram_budget 小档会 spill 到磁盘，历史上
+# 出现过 SpillSession 磁盘不足（12.37GB < 12.58GB）导致加载失败。
+MIN_DISK_FREE_MB = int(os.environ.get("TELA_MIN_DISK_FREE_MB", "2048"))
 
 
 # ---------------------------------------------------------------- 状态与进程
-def _read_state():
+# 多实例支持（治理）：state 文件由旧的单对象平铺结构升级为
+#   {"instances": {"<port>": {...}}, "last_port": <int>}
+# 旧平铺结构读取时自动迁移（兼容升级前后的状态文件）；按 port 分 key
+# 避免第二个 tela.load 覆盖前一个实例的 pid/port 造成孤儿进程泄漏显存。
+def _load_state_all():
     try:
         with open(STATE_FILE) as f:
-            return json.load(f)
+            raw = json.load(f)
     except (OSError, ValueError):
-        return {}
+        raw = {}
+    if isinstance(raw, dict) and isinstance(raw.get("instances"), dict):
+        try:
+            last = int(raw.get("last_port") or _DEFAULT_PORT)
+        except (TypeError, ValueError):
+            last = _DEFAULT_PORT
+        return {"instances": raw["instances"], "last_port": last}
+    # 旧版平铺 {pid, port, fingerprint, ...}
+    if isinstance(raw, dict) and raw.get("pid"):
+        try:
+            p = int(raw.get("port") or _DEFAULT_PORT)
+        except (TypeError, ValueError):
+            p = _DEFAULT_PORT
+        inst = dict(raw)
+        inst["port"] = p
+        return {"instances": {str(p): inst}, "last_port": p}
+    return {"instances": {}, "last_port": _DEFAULT_PORT}
 
 
-def _write_state(st):
+def _save_state_all(st):
     os.makedirs(os.path.dirname(STATE_FILE) or ".", exist_ok=True)
     tmp = STATE_FILE + ".tmp"
     with open(tmp, "w") as f:
-        json.dump(st, f)
+        json.dump(st, f, ensure_ascii=False)
     os.replace(tmp, STATE_FILE)
+
+
+def _read_state(port=None):
+    """取某个 port 的实例状态（port=None = last_port/默认端口）。"""
+    st = _load_state_all()
+    if port is None:
+        port = st.get("last_port") or _DEFAULT_PORT
+    try:
+        p = int(port)
+    except (TypeError, ValueError):
+        p = _DEFAULT_PORT
+    return dict(st["instances"].get(str(p)) or {})
+
+
+def _write_state(instance, set_last=True):
+    """写入/更新某 port 的实例状态；返回落盘后的实例 dict。"""
+    inst = dict(instance)
+    try:
+        p = int(inst.get("port") or _DEFAULT_PORT)
+    except (TypeError, ValueError):
+        p = _DEFAULT_PORT
+    inst["port"] = p
+    st = _load_state_all()
+    st["instances"][str(p)] = inst
+    if set_last:
+        st["last_port"] = p
+    _save_state_all(st)
+    return inst
+
+
+def _remove_state(port):
+    st = _load_state_all()
+    st["instances"].pop(str(int(port)), None)
+    if int(st.get("last_port") or 0) == int(port):
+        st["last_port"] = int(next(iter(st["instances"]), _DEFAULT_PORT))
+    _save_state_all(st)
+
+
+def _all_state_ports():
+    st = _load_state_all()
+    return sorted(int(p) for p in st["instances"])
 
 
 def _pid_alive(pid):
@@ -130,6 +198,138 @@ def _pid_alive(pid):
         return True
     except (TypeError, ValueError, OSError):
         return False
+
+
+def _parse_vram_budget_mb(vb):
+    """vram_budget 字符串 → MB（auto/空 → 0=未知）。"""
+    m = re.match(r"^\s*(\d+(?:\.\d+)?)\s*(gb|gib|mb)?\s*$",
+                 str(vb or "").lower())
+    if not m:
+        return 0
+    val = float(m.group(1))
+    unit = m.group(2) or "gb"
+    if unit == "mb":
+        return int(val)
+    return int(val * 1024)
+
+
+def _existing_dir(path):
+    p = os.path.abspath(str(path or "/"))
+    while p and p != "/" and not os.path.exists(p):
+        parent = os.path.dirname(p.rstrip("/"))
+        if not parent or parent == p:
+            p = "/"
+            break
+        p = parent
+    return p or "/"
+
+
+def _check_disk_space(min_mb=None):
+    """加载前磁盘余量检查（防 spill/写盘失败后才报晦涩错误）。返回可用 MB。"""
+    need = int(min_mb if min_mb is not None else MIN_DISK_FREE_MB)
+    root = _existing_dir(TMP_ROOT)
+    try:
+        free_mb = int(shutil.disk_usage(root).free // 1024**2)
+    except OSError:
+        return None
+    if need > 0 and free_mb < need:
+        raise RuntimeError(
+            f"tela.load: 磁盘可用 {free_mb}MB < 最小值 {need}MB（目录 {root}）。"
+            f"请清理 object_cache / tmp/tela / .cache/tela/prompts 后重试，"
+            f"或调低 TELA_MIN_DISK_FREE_MB。")
+    return free_mb
+
+
+# ------------------------------------------------- 外部引擎登记（治理账本）
+# 服务端 app.ext_engines 登记簿：/health 透出 tela 显存/存活；余量不足时
+# ModelManager 自动 POST /free（release_url），不再依赖人肉插 tela-free 节点。
+def _ext_engine_name(port):
+    return f"tela@{int(port)}"
+
+
+def _register_ext_engine(port, st=None, vram_mb=None):
+    """把 tela sidecar 登记到服务端外部引擎账本（老服务端无此模块时跳过）。"""
+    try:
+        from app import ext_engines
+    except Exception:
+        return
+    try:
+        port = int(port or _DEFAULT_PORT)
+        st = st if st is not None else _read_state(port)
+        if not st or not st.get("pid"):
+            return
+        if vram_mb is None:
+            vram_mb = int(st.get("vram_mb_declared")
+                          or _parse_vram_budget_mb(st.get("vram_budget")) or 0)
+        ext_engines.register(
+            _ext_engine_name(port), kind="sidecar", pid=st.get("pid"),
+            port=port, vram_mb=int(vram_mb or 0),
+            health_url=f"http://127.0.0.1:{port}/health",
+            release_url=f"http://127.0.0.1:{port}/free",
+            auto_release=True,
+            meta={"family": "tela",
+                  "checkpoint": st.get("checkpoint", ""),
+                  "fingerprint": st.get("fingerprint", ""),
+                  "vram_budget": st.get("vram_budget", "")})
+    except Exception as e:  # noqa: BLE001 - 登记失败不影响渲染
+        print(f"[tela] ext_engines 登记失败（忽略）: {e}", flush=True)
+
+
+def _unregister_ext_engine(port):
+    try:
+        from app import ext_engines
+        ext_engines.unregister(_ext_engine_name(port))
+    except Exception:
+        pass
+
+
+def _touch_engine(port=None):
+    """渲染/操作前刷新外部引擎登记（服务重启后登记簿为空；/free 后 vram 归零，
+    下次 render 自动重载模型，这里把声明显存抬回 vram_budget 档）。"""
+    p = int(port or _port())
+    st = _read_state(p)
+    if not st or not _pid_alive(st.get("pid")):
+        return
+    _register_ext_engine(p, st=st)
+
+
+def _cancel_check():
+    """协作式取消检查点（异步 job 上下文生效；同步/测试上下文为空操作）。"""
+    try:
+        from app import execution
+        execution.check_cancelled()
+    except ImportError:
+        return
+
+
+def _run_cmd_cancellable(cmd, timeout, env, poll=0.5):
+    """可取消的子进程运行（tela.upscale / refmod 长命令）：返回 (rc, out)。"""
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, env=env)
+    deadline = time.time() + max(5, int(timeout))
+    out = err = ""
+    while True:
+        try:
+            out, err = proc.communicate(timeout=poll)
+            return proc.returncode, ((out or "") + (err or ""))
+        except subprocess.TimeoutExpired:
+            try:
+                _cancel_check()
+            except BaseException:
+                try:
+                    proc.kill()
+                    proc.communicate(timeout=5)
+                except Exception:
+                    pass
+                raise
+            if time.time() > deadline:
+                try:
+                    proc.kill()
+                    out, err = proc.communicate(timeout=5)
+                except Exception:
+                    pass
+                raise RuntimeError(
+                    f"命令超时（{timeout}s）: {((out or '') + (err or ''))[-400:]}")
 
 
 def _http_json(url, payload=None, timeout=10):
@@ -265,7 +465,8 @@ def _ensure_server(checkpoint, quant, vram_budget, lora_spec, spark,
     """幂等：健康且指纹一致 → 复用；否则杀旧 + spawn + 轮询 ready。"""
     fp = _fingerprint(checkpoint, quant, vram_budget, lora_spec, spark,
                       extra_flags, port)
-    st = _read_state()
+    port = int(port)
+    st = _read_state(port)
     if st.get("fingerprint") == fp and _pid_alive(st.get("pid")):
         h = _health(int(port))
         if h and h.get("ok") and h.get("ready"):
@@ -284,6 +485,8 @@ def _ensure_server(checkpoint, quant, vram_budget, lora_spec, spark,
             f"tela.load: 端口 {port} 已被其它进程占用（state pid="
             f"{st.get('pid')} 已死但 /health 有 ready 响应）——"
             "换 port 参数或清理占用进程")
+    # 启动前磁盘检查（防 spill/写盘失败后才报晦涩错误）
+    _check_disk_space()
     os.makedirs(os.path.dirname(LOG_FILE) or ".", exist_ok=True)
     log = open(LOG_FILE, "ab", buffering=0)
     log.write(f"\n===== tela serve spawn {time.strftime('%F %T')} "
@@ -298,8 +501,10 @@ def _ensure_server(checkpoint, quant, vram_budget, lora_spec, spark,
         start_new_session=True, cwd=os.path.dirname(TELA_BIN) or None,
         env=env)
     st = {"pid": proc.pid, "port": int(port), "fingerprint": fp,
-          "started": time.time(), "checkpoint": str(checkpoint or "")}
-    _write_state(st)
+          "started": time.time(), "checkpoint": str(checkpoint or ""),
+          "vram_budget": str(vram_budget or ""),
+          "vram_mb_declared": _parse_vram_budget_mb(vram_budget)}
+    st = _write_state(st)
     h = _await_ready(int(port), int(load_timeout), proc=proc)
     if h is None:
         tail = _log_tail()
@@ -414,14 +619,22 @@ def _audio_to_wav(item, path):
     return path
 
 
-def _clean_old_tmp(max_age=7200):
-    """清理 2 小时前的旧工作目录（产物入库是拷贝语义，可删）。"""
+def _clean_old_tmp(max_age=None):
+    """清理旧工作目录（默认 TMP_MAX_AGE=600s；空目录顺手清）。"""
+    if max_age is None:
+        max_age = TMP_MAX_AGE
     try:
         now = time.time()
         for name in os.listdir(TMP_ROOT):
             p = os.path.join(TMP_ROOT, name)
-            if os.path.isdir(p) and now - os.path.getmtime(p) > max_age:
-                import shutil
+            if not os.path.isdir(p):
+                continue
+            try:
+                empty = not os.listdir(p)
+                old = now - os.path.getmtime(p) > max_age
+            except OSError:
+                continue
+            if empty or old:
                 shutil.rmtree(p, ignore_errors=True)
     except OSError:
         pass
@@ -624,6 +837,9 @@ def _v1_video_render(port, payload, out_path, job=None, timeout=3600,
                 raise RuntimeError(
                     f"tela: 视频 job {vid} 超时（{timeout}s，"
                     f"最后 status={status} progress={pct}）")
+            # 协作式取消：画布取消后立即停止轮询（finally 会 DELETE tela job），
+            # 不再让 sidecar 空渲染到超时（旧版取消无效，GPU 仍被占住）。
+            _cancel_check()
             time.sleep(max(0.2, float(poll_interval)))
         st, raw = _http_call("GET", f"{base}/v1/videos/{vid}/content",
                              timeout=max(120, int(timeout)), raw=True)
@@ -717,8 +933,10 @@ def _resolve_audio_mode(audio_mode, audio, guide, dub):
 
 
 def _out_video_dict(out_path, frames):
+    # _delete_source：对象仓库 adopt 拷贝入对象目录后删除本临时文件（tela 治理：
+    # 防止 tmp/out.mp4 留到 2h 清理占双份磁盘；object_store 未支持时该键被忽略）。
     return {"path": out_path, "fps": _ffprobe_fps(out_path),
-            "num_frames": int(frames or 0)}
+            "num_frames": int(frames or 0), "_delete_source": True}
 
 
 def _job_dims(job_json, default_frames=0):
@@ -769,6 +987,12 @@ def register(registry):
         st, reused, h = _ensure_server(
             checkpoint, quant, vram_budget, lora_spec, spark, extra_flags,
             int(port), int(load_timeout))
+        # 更新状态中的显存预算声明 + 登记到服务端外部引擎账本
+        vram_mb = _parse_vram_budget_mb(vram_budget)
+        st = _write_state({**st, "vram_budget": str(vram_budget or ""),
+                           "vram_mb_declared": vram_mb})
+        _register_ext_engine(int(st["port"]), st=st, vram_mb=vram_mb)
+        _clean_old_tmp()
         info = {"port": st["port"], "reused": reused,
                 "gpu": h.get("gpu", "?"),
                 "version": h.get("version", "?"),
@@ -826,6 +1050,7 @@ def register(registry):
         t0 = time.time()
         job = _current_job()
         _progress(job, 0, 100)
+        _touch_engine()
         if int(seed) < 0:
             seed = random.randint(1, 4294967295)
         seed = int(seed)
@@ -1019,6 +1244,7 @@ def register(registry):
             seed = random.randint(1, 4294967295)
         seed = int(seed)
 
+        _touch_engine()
         work = _new_work("edit")
         tmp_files = []
         try:
@@ -1193,6 +1419,7 @@ def register(registry):
         t0 = time.time()
         job = _current_job()
         _progress(job, 0, 2)
+        _touch_engine()
         name = str(name or "").strip()
         if not _REFMOD_NAME_RE.match(name) or name in (".", ".."):
             raise ValueError(
@@ -1246,16 +1473,14 @@ def register(registry):
             env = dict(os.environ)
             env["TELA_MODELS"] = TELA_MODELS
             print(f"[tela] refmod 构建: {' '.join(cmd)}", flush=True)
-            r = subprocess.run(cmd, capture_output=True, text=True,
-                               timeout=900, env=env)
-            out = ((r.stdout or "") + (r.stderr or "")).strip()
+            rc, out = _run_cmd_cancellable(cmd, 900, env)
+            out = (out or "").strip()
             if out:
                 print("[tela.refmod] " + "\n".join(out.splitlines()[-12:]),
                       flush=True)
-            if r.returncode != 0:
+            if rc != 0:
                 raise RuntimeError(
-                    f"tela.refmod: 子命令失败 rc={r.returncode}: "
-                    f"{out[-600:]}")
+                    f"tela.refmod: 子命令失败 rc={rc}: {out[-600:]}")
             path = os.path.join(TELA_MODELS, "refmods",
                                 f"{name}.safetensors")
             m = re.search(r"saved\s+(\S+\.safetensors)", out)
@@ -1307,6 +1532,7 @@ def register(registry):
             raise ValueError("tela.upscale: upscaler 规格不能为空")
         if not os.path.exists(TELA_BIN):
             raise FileNotFoundError(f"tela.upscale: 未找到 tela 二进制 {TELA_BIN}")
+        _touch_engine()
         work = _new_work("upscale")
         tmp_files = []
         try:
@@ -1330,16 +1556,15 @@ def register(registry):
             env["TELA_MODELS"] = TELA_MODELS
             _progress(job, 1, 2)
             print(f"[tela] 超分{kind} → CLI: {' '.join(cmd)}", flush=True)
-            r = subprocess.run(cmd, capture_output=True, text=True,
-                               timeout=max(30, int(render_timeout)), env=env)
-            out = ((r.stdout or "") + (r.stderr or "")).strip()
+            rc, out = _run_cmd_cancellable(
+                cmd, max(30, int(render_timeout)), env)
+            out = (out or "").strip()
             if out:
                 print("[tela.upscale] " + "\n".join(out.splitlines()[-8:]),
                       flush=True)
-            if r.returncode != 0 or not os.path.isfile(out_path):
+            if rc != 0 or not os.path.isfile(out_path):
                 raise RuntimeError(
-                    f"tela.upscale: 子命令失败 rc={r.returncode}: "
-                    f"{out[-600:]}")
+                    f"tela.upscale: 子命令失败 rc={rc}: {out[-600:]}")
             wall_s = round(time.time() - t0, 1)
             _progress(job, 2, 2)
             if kind == "video":
@@ -1347,7 +1572,8 @@ def register(registry):
                 print(f"[tela] 超分视频 ok: {nframes}帧 {w}x{h} fps={fps} "
                       f"total={wall_s}s", flush=True)
                 return {"video": {"path": out_path, "fps": fps,
-                                  "num_frames": nframes},
+                                  "num_frames": nframes,
+                                  "_delete_source": True},
                         "image": None, "frames": nframes, "width": w,
                         "height": h, "wall_s": wall_s}
             from PIL import Image
@@ -1373,19 +1599,71 @@ def register(registry):
         description="tela serve POST /free：回收 DiT/codec 显存"
                     "（~12.7GiB，/health 可查；下次 render 自动恢复 ~473ms）"
                     "——流水线里 H3/Wan 组件与 tela 切换时插此节点")
-    def _op_free(port=_DEFAULT_PORT):
-        st = _read_state()
-        p = int(port) if int(port) != _DEFAULT_PORT else int(
-            st.get("port") or _DEFAULT_PORT)
-        resp = _http_json(f"http://127.0.0.1:{p}/free", {}, timeout=120)
-        if not resp or not resp.get("ok"):
+    def _op_free(port=0):
+        # port=0（默认）= 释放全部已知实例（通常只有一个）；指定端口只释放该实例
+        req_port = int(port or 0)
+        ports = _all_state_ports() if req_port == 0 else [req_port]
+        if not ports:
+            ports = [_DEFAULT_PORT]
+        results = []
+        ok_all = True
+        for p in ports:
+            st = _read_state(p)
+            pp = int(st.get("port") or p)
+            resp = _http_json(f"http://127.0.0.1:{pp}/free", {}, timeout=120)
+            ok = bool(resp and resp.get("ok"))
+            if not ok:
+                ok_all = False
+            else:
+                _register_ext_engine(pp, vram_mb=0)
+            results.append({"port": pp, "ok": ok, "response": resp})
+            print(f"[tela] free port={pp}: {resp}", flush=True)
+        if len(results) == 1:
+            r0 = results[0]
+            if not r0["ok"]:
+                raise RuntimeError(
+                    f"tela.free: /free 失败（port={r0['port']}）: "
+                    f"{r0['response']}")
+            return {"freed": json.dumps(r0["response"], ensure_ascii=False)}
+        if not ok_all:
+            bad = [r["port"] for r in results if not r["ok"]]
             raise RuntimeError(
-                f"tela.free: /free 失败（port={p}）: {resp}")
-        print(f"[tela] free: {resp}", flush=True)
-        return {"freed": json.dumps(resp, ensure_ascii=False)}
+                f"tela.free: 部分实例 /free 失败 ports={bad}: {results}")
+        return {"freed": json.dumps({"ok": True, "results": results},
+                                    ensure_ascii=False)}
+
+    # ------------------------------------------------------------- tela.stop
+    @registry.register(
+        "tela.stop",
+        inputs={"port": "INT"},
+        outputs={"stopped": "STRING"},
+        description="停止 tela serve sidecar 进程并清理状态/外部引擎登记"
+                    "（port=0 默认停全部已知实例；与 /free 不同：/free 只回收"
+                    "显存但保留进程，stop 直接 SIGTERM→SIGKILL 退出并清 state，"
+                    "用于模型切换/清理孤儿/释放系统内存）")
+    def _op_stop(port=0):
+        req_port = int(port or 0)
+        ports = _all_state_ports() if req_port == 0 else [req_port]
+        stopped = []
+        for p in ports:
+            st = _read_state(p)
+            pid = st.get("pid")
+            killed = False
+            if pid and _pid_alive(pid):
+                _stop_pid(int(pid))
+                killed = not _pid_alive(int(pid))
+            _remove_state(p)
+            _unregister_ext_engine(p)
+            stopped.append({"port": p, "pid": pid, "killed": killed})
+            print(f"[tela] stop port={p} pid={pid} killed={killed}",
+                  flush=True)
+        return {"stopped": json.dumps({"stopped": stopped},
+                                      ensure_ascii=False)}
 
 
-# 当前 serve 端口（state 文件缺失时回落默认端口）
-def _port():
+# 当前 serve 端口（state 文件缺失时回落默认端口；多实例取 last_port）
+def _port(port=None):
+    if port:
+        return int(port)
     st = _read_state()
     return int(st.get("port") or _DEFAULT_PORT)

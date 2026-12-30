@@ -220,7 +220,7 @@ OP_FAMILIES = {
     # tela 族（sfumato-ai/tela 裸金属 C++/CUDA H3 引擎 sidecar）：serve 生命周期
     # 管理 + 生成 + 编辑 + RefMod + 超分 + 显存释放，六节点共享同族文件
     "tela.py": ["tela-load", "tela-gen", "tela-free", "tela-refmod",
-                "tela-upscale", "tela-edit"],
+                "tela-upscale", "tela-edit", "tela-stop"],
 }
 
 

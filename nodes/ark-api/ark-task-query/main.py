@@ -21,7 +21,7 @@ from flowx_client import emit, param
 
 def _bool(name, default):
     raw = param(name, "")
-    if raw == "" or raw is None:
+    if raw == "" or raw is None or str(raw).strip().startswith(("(", "（")):
         return default
     return str(raw).strip().lower() in ("1", "true", "yes", "on")
 

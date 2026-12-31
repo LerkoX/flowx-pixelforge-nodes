@@ -4,11 +4,19 @@
   "description": "调火山方舟 Seedream 图片生成 API（同步）：文生图 / 单图生图 / 多图生图（5.5·5.0 ≤10 张，4.0 ≤14 张）/ 原生 RGBA 透明底（5.5·5.0）/ 组图（仅 4.0）。产物立即落盘（URL 仅 24h 有效）。纯客户端节点。",
   "version": "1.0.0",
   "author": "LerkoX",
-  "tags": ["image", "seedream", "ark", "cloud"],
+  "tags": [
+    "image",
+    "seedream",
+    "ark",
+    "cloud"
+  ],
   "icon": "🖼️",
   "language": "python",
   "entry": "main.py",
-  "files": ["flowx_client.py", "ark_api.py"],
+  "files": [
+    "flowx_client.py",
+    "ark_api.py"
+  ],
   "parameters": [
     {
       "name": "prompt",
@@ -150,14 +158,58 @@
     "OUTPUT_DIR": "{{ Param.output_dir }}"
   },
   "outputs": [
-    {"name": "file_paths", "type": "string", "description": "落盘图片路径 JSON 数组（按生成顺序）"},
-    {"name": "sizes", "type": "string", "description": "对应尺寸 JSON 数组（如 2048x2048）"},
-    {"name": "count", "type": "integer", "description": "成功落盘张数"},
-    {"name": "failed", "type": "string", "description": "失败项说明 JSON 数组"},
-    {"name": "model", "type": "string", "description": "实际使用的模型"},
-    {"name": "elapsed_seconds", "type": "integer", "description": "耗时（秒）"}
+    {
+      "name": "file_paths",
+      "type": "string",
+      "description": "落盘图片路径 JSON 数组（按生成顺序）"
+    },
+    {
+      "name": "file_path",
+      "type": "string",
+      "description": "首张图片本地路径（widget 预览用；全部路径见 file_paths）"
+    },
+    {
+      "name": "sizes",
+      "type": "string",
+      "description": "对应尺寸 JSON 数组（如 2048x2048）"
+    },
+    {
+      "name": "count",
+      "type": "integer",
+      "description": "成功落盘张数"
+    },
+    {
+      "name": "failed",
+      "type": "string",
+      "description": "失败项说明 JSON 数组"
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "description": "实际使用的模型"
+    },
+    {
+      "name": "elapsed_seconds",
+      "type": "integer",
+      "description": "耗时（秒）"
+    }
   ],
-  "extract": {"type": "codec-block", "maxOutputSize": 4194304},
+  "extract": {
+    "type": "codec-block",
+    "maxOutputSize": 4194304
+  },
   "timeout": 1200,
-  "executor": {"supportedTypes": ["local"], "preferredType": "local"}
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 360,
+    "height": 520,
+    "collapsed": false,
+    "apiVersion": 1
+  }
 }

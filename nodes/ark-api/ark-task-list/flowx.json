@@ -4,18 +4,62 @@
   "description": "列出火山方舟异步任务（GET /contents/generations/tasks，分页 + 可选按状态/模型过滤）。用于找回丢失的 task_id（进程被强杀、忘了记录时），配合 <output_dir>/.ark_tasks.jsonl 双保险。",
   "version": "1.0.0",
   "author": "LerkoX",
-  "tags": ["video", "seedance", "ark", "cloud"],
+  "tags": [
+    "video",
+    "seedance",
+    "ark",
+    "cloud"
+  ],
   "icon": "📋",
   "language": "python",
   "entry": "main.py",
-  "files": ["flowx_client.py", "ark_api.py"],
+  "files": [
+    "flowx_client.py",
+    "ark_api.py"
+  ],
   "parameters": [
-    {"name": "page_num", "type": "integer", "description": "页码（从 1 开始）", "required": false, "default": 1},
-    {"name": "page_size", "type": "integer", "description": "每页条数（默认 20）", "required": false, "default": 20},
-    {"name": "status", "type": "string", "description": "按状态过滤：queued / running / succeeded / failed / cancelled / expired。留空不过滤", "required": false, "default": ""},
-    {"name": "model", "type": "string", "description": "按模型 ID 过滤（如 doubao-seedance-2-6-261215）。留空不过滤", "required": false, "default": ""},
-    {"name": "base_url", "type": "string", "description": "方舟 API 基地址，默认 https://ark.cn-beijing.volces.com/api/v3", "required": false, "default": ""},
-    {"name": "api_key", "type": "string", "description": "方舟 API Key；留空回退执行机环境变量 ARK_API_KEY", "required": false, "default": ""}
+    {
+      "name": "page_num",
+      "type": "integer",
+      "description": "页码（从 1 开始）",
+      "required": false,
+      "default": 1
+    },
+    {
+      "name": "page_size",
+      "type": "integer",
+      "description": "每页条数（默认 20）",
+      "required": false,
+      "default": 20
+    },
+    {
+      "name": "status",
+      "type": "string",
+      "description": "按状态过滤：queued / running / succeeded / failed / cancelled / expired。留空不过滤",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "description": "按模型 ID 过滤（如 doubao-seedance-2-6-261215）。留空不过滤",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "base_url",
+      "type": "string",
+      "description": "方舟 API 基地址，默认 https://ark.cn-beijing.volces.com/api/v3",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "api_key",
+      "type": "string",
+      "description": "方舟 API Key；留空回退执行机环境变量 ARK_API_KEY",
+      "required": false,
+      "default": ""
+    }
   ],
   "env": {
     "PAGE_NUM": "{{ Param.page_num }}",
@@ -26,13 +70,48 @@
     "API_KEY": "{{ Param.api_key }}"
   },
   "outputs": [
-    {"name": "tasks", "type": "string", "description": "任务摘要 JSON 数组（id/model/status/created_at/duration/resolution/ratio/是否有 video_url/error）"},
-    {"name": "total", "type": "integer", "description": "任务总数"},
-    {"name": "page_num", "type": "integer", "description": "当前页码"},
-    {"name": "page_size", "type": "integer", "description": "每页条数"},
-    {"name": "elapsed_seconds", "type": "integer", "description": "耗时（秒）"}
+    {
+      "name": "tasks",
+      "type": "string",
+      "description": "任务摘要 JSON 数组（id/model/status/created_at/duration/resolution/ratio/是否有 video_url/error）"
+    },
+    {
+      "name": "total",
+      "type": "integer",
+      "description": "任务总数"
+    },
+    {
+      "name": "page_num",
+      "type": "integer",
+      "description": "当前页码"
+    },
+    {
+      "name": "page_size",
+      "type": "integer",
+      "description": "每页条数"
+    },
+    {
+      "name": "elapsed_seconds",
+      "type": "integer",
+      "description": "耗时（秒）"
+    }
   ],
-  "extract": {"type": "codec-block", "maxOutputSize": 8388608},
+  "extract": {
+    "type": "codec-block",
+    "maxOutputSize": 8388608
+  },
   "timeout": 300,
-  "executor": {"supportedTypes": ["local"], "preferredType": "local"}
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": 260,
+    "collapsed": false,
+    "apiVersion": 1
+  }
 }

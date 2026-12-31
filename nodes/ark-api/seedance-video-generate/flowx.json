@@ -4,11 +4,19 @@
   "description": "调火山方舟 Seedance 视频生成 API（doubao-seedance-2.6/2.5/2.0 系列）：文生视频 / 首帧 / 首尾帧 / 全模态参考（图+视频+音频）/ 样片→正式。异步任务 + 轮询 + 下载落盘。纯客户端节点（不走推理服务）。注意：Seedance 2.0+ 不支持直接上传含真人人脸的参考图/视频；参考视频只接受公网 URL 或 asset://（不支持 base64）；无 seed 参数。",
   "version": "1.0.0",
   "author": "LerkoX",
-  "tags": ["video", "seedance", "ark", "cloud"],
+  "tags": [
+    "video",
+    "seedance",
+    "ark",
+    "cloud"
+  ],
   "icon": "🎞️",
   "language": "python",
   "entry": "main.py",
-  "files": ["flowx_client.py", "ark_api.py"],
+  "files": [
+    "flowx_client.py",
+    "ark_api.py"
+  ],
   "parameters": [
     {
       "name": "prompt",
@@ -246,18 +254,73 @@
     "OUTPUT_DIR": "{{ Param.output_dir }}"
   },
   "outputs": [
-    {"name": "task_id", "type": "string", "description": "云端任务 ID（失败/中断/超时也已保留，可用 ark-task-query 续查）"},
-    {"name": "status", "type": "string", "description": "succeeded / submitted（submit_only）/ interrupted / timeout / failed / download_failed"},
-    {"name": "file_path", "type": "string", "description": "下载落盘的 mp4/mov 本地路径（成功时）"},
-    {"name": "last_frame_path", "type": "string", "description": "尾帧 jpg 本地路径（return_last_frame=true 且成功时）"},
-    {"name": "model", "type": "string", "description": "实际使用的模型"},
-    {"name": "duration", "type": "integer", "description": "视频时长（秒，向下取整约数）"},
-    {"name": "resolution", "type": "string", "description": "实际分辨率"},
-    {"name": "ratio", "type": "string", "description": "实际宽高比"},
-    {"name": "usage_tokens", "type": "integer", "description": "completion_tokens（计费对账依据）"},
-    {"name": "elapsed_seconds", "type": "integer", "description": "从提交到完成的总耗时（秒）"}
+    {
+      "name": "task_id",
+      "type": "string",
+      "description": "云端任务 ID（失败/中断/超时也已保留，可用 ark-task-query 续查）"
+    },
+    {
+      "name": "status",
+      "type": "string",
+      "description": "succeeded / submitted（submit_only）/ interrupted / timeout / failed / download_failed"
+    },
+    {
+      "name": "file_path",
+      "type": "string",
+      "description": "下载落盘的 mp4/mov 本地路径（成功时）"
+    },
+    {
+      "name": "last_frame_path",
+      "type": "string",
+      "description": "尾帧 jpg 本地路径（return_last_frame=true 且成功时）"
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "description": "实际使用的模型"
+    },
+    {
+      "name": "duration",
+      "type": "integer",
+      "description": "视频时长（秒，向下取整约数）"
+    },
+    {
+      "name": "resolution",
+      "type": "string",
+      "description": "实际分辨率"
+    },
+    {
+      "name": "ratio",
+      "type": "string",
+      "description": "实际宽高比"
+    },
+    {
+      "name": "usage_tokens",
+      "type": "integer",
+      "description": "completion_tokens（计费对账依据）"
+    },
+    {
+      "name": "elapsed_seconds",
+      "type": "integer",
+      "description": "从提交到完成的总耗时（秒）"
+    }
   ],
-  "extract": {"type": "codec-block", "maxOutputSize": 6291456},
+  "extract": {
+    "type": "codec-block",
+    "maxOutputSize": 6291456
+  },
   "timeout": 2400,
-  "executor": {"supportedTypes": ["local"], "preferredType": "local"}
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 360,
+    "height": 560,
+    "collapsed": false,
+    "apiVersion": 1
+  }
 }

@@ -18,17 +18,24 @@ from ark_api import (IMAGE_TIMEOUT_DEFAULT, SEEDREAM_MODELS, ArkClient, ArkError
 from flowx_client import emit, param
 
 
+def _is_placeholder(v):
+    s = str(v or "").strip()
+    return s.startswith("(") or s.startswith("（")
+
+
 def _opt(name):
     v = (param(name, "") or "").strip()
-    return v or None
+    if not v or _is_placeholder(v):
+        return None
+    return v
 
 
 def _bool_opt(name):
-    """三态：留空 → None（不传该参数）；true/false → bool。"""
-    raw = (param(name, "") or "").strip().lower()
-    if raw == "":
+    """三态：留空/占位符 → None（不传该参数）；true/false → bool。"""
+    raw = (param(name, "") or "").strip()
+    if raw == "" or _is_placeholder(raw):
         return None
-    return raw in ("1", "true", "yes", "on")
+    return raw.lower() in ("1", "true", "yes", "on")
 
 
 def _sanitize(s):
@@ -104,6 +111,7 @@ def main():
         print("[done] %s (%s)" % (out, it.get("size") or "?"), flush=True)
 
     emit(file_paths=json.dumps(paths, ensure_ascii=False),
+         file_path=(paths[0] if paths else ""),
          sizes=json.dumps(sizes, ensure_ascii=False),
          count=len(paths),
          failed=json.dumps(failed, ensure_ascii=False),

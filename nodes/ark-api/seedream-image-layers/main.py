@@ -19,16 +19,23 @@ from ark_api import (IMAGE_TIMEOUT_DEFAULT, SEEDREAM_MODELS, ArkClient, ArkError
 from flowx_client import emit, param
 
 
+def _is_placeholder(v):
+    s = str(v or "").strip()
+    return s.startswith("(") or s.startswith("（")
+
+
 def _opt(name):
     v = (param(name, "") or "").strip()
-    return v or None
+    if not v or _is_placeholder(v):
+        return None
+    return v
 
 
 def _bool_opt(name):
-    raw = (param(name, "") or "").strip().lower()
-    if raw == "":
+    raw = (param(name, "") or "").strip()
+    if raw == "" or _is_placeholder(raw):
         return None
-    return raw in ("1", "true", "yes", "on")
+    return raw.lower() in ("1", "true", "yes", "on")
 
 
 def _sanitize(s):

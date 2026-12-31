@@ -4,11 +4,19 @@
   "description": "取消或删除火山方舟异步任务：DELETE /contents/generations/tasks/{id}。方舟只支持取消 queued（排队中）任务，running 无法取消——此时节点返回 result=not_cancellable 而非报错。删除已结束任务的记录不影响已下载的产物。",
   "version": "1.0.0",
   "author": "LerkoX",
-  "tags": ["video", "seedance", "ark", "cloud"],
+  "tags": [
+    "video",
+    "seedance",
+    "ark",
+    "cloud"
+  ],
   "icon": "🛑",
   "language": "python",
   "entry": "main.py",
-  "files": ["flowx_client.py", "ark_api.py"],
+  "files": [
+    "flowx_client.py",
+    "ark_api.py"
+  ],
   "parameters": [
     {
       "name": "task_id",
@@ -38,13 +46,48 @@
     "API_KEY": "{{ Param.api_key }}"
   },
   "outputs": [
-    {"name": "task_id", "type": "string", "description": "任务 ID"},
-    {"name": "result", "type": "string", "description": "cancelled / deleted / not_cancellable / failed"},
-    {"name": "status", "type": "string", "description": "取消前的任务状态"},
-    {"name": "message", "type": "string", "description": "结果说明"},
-    {"name": "elapsed_seconds", "type": "integer", "description": "耗时（秒）"}
+    {
+      "name": "task_id",
+      "type": "string",
+      "description": "任务 ID"
+    },
+    {
+      "name": "result",
+      "type": "string",
+      "description": "cancelled / deleted / not_cancellable / failed"
+    },
+    {
+      "name": "status",
+      "type": "string",
+      "description": "取消前的任务状态"
+    },
+    {
+      "name": "message",
+      "type": "string",
+      "description": "结果说明"
+    },
+    {
+      "name": "elapsed_seconds",
+      "type": "integer",
+      "description": "耗时（秒）"
+    }
   ],
-  "extract": {"type": "codec-block", "maxOutputSize": 1048576},
+  "extract": {
+    "type": "codec-block",
+    "maxOutputSize": 1048576
+  },
   "timeout": 300,
-  "executor": {"supportedTypes": ["local"], "preferredType": "local"}
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": 220,
+    "collapsed": false,
+    "apiVersion": 1
+  }
 }

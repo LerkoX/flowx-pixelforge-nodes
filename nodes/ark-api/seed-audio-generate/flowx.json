@@ -4,11 +4,19 @@
   "description": "调火山方舟 Seed Audio 1.5 音频生成（同步接口 POST /contents/generations）：文生音频 / 多模态生音频（可带图、视频、音频输入）。仅发送已验证存在的参数（model/content/duration/watermark/output_format）——方舟对未知参数会静默忽略并照常执行（真实计费）。同步接口无法中途取消。",
   "version": "1.0.0",
   "author": "LerkoX",
-  "tags": ["audio", "seed-audio", "ark", "cloud"],
+  "tags": [
+    "audio",
+    "seed-audio",
+    "ark",
+    "cloud"
+  ],
   "icon": "🔊",
   "language": "python",
   "entry": "main.py",
-  "files": ["flowx_client.py", "ark_api.py"],
+  "files": [
+    "flowx_client.py",
+    "ark_api.py"
+  ],
   "parameters": [
     {
       "name": "prompt",
@@ -118,14 +126,58 @@
     "OUTPUT_DIR": "{{ Param.output_dir }}"
   },
   "outputs": [
-    {"name": "request_id", "type": "string", "description": "方舟请求 ID（同步接口，无任务可查）"},
-    {"name": "file_paths", "type": "string", "description": "落盘音频本地路径 JSON 数组"},
-    {"name": "urls", "type": "string", "description": "云端音频 URL JSON 数组（有下载时效）"},
-    {"name": "count", "type": "integer", "description": "成功落盘数量"},
-    {"name": "model", "type": "string", "description": "实际使用的模型"},
-    {"name": "elapsed_seconds", "type": "integer", "description": "耗时（秒）"}
+    {
+      "name": "request_id",
+      "type": "string",
+      "description": "方舟请求 ID（同步接口，无任务可查）"
+    },
+    {
+      "name": "file_paths",
+      "type": "string",
+      "description": "落盘音频本地路径 JSON 数组"
+    },
+    {
+      "name": "file_path",
+      "type": "string",
+      "description": "首个音频本地路径（全部路径见 file_paths）"
+    },
+    {
+      "name": "urls",
+      "type": "string",
+      "description": "云端音频 URL JSON 数组（有下载时效）"
+    },
+    {
+      "name": "count",
+      "type": "integer",
+      "description": "成功落盘数量"
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "description": "实际使用的模型"
+    },
+    {
+      "name": "elapsed_seconds",
+      "type": "integer",
+      "description": "耗时（秒）"
+    }
   ],
-  "extract": {"type": "codec-block", "maxOutputSize": 4194304},
+  "extract": {
+    "type": "codec-block",
+    "maxOutputSize": 4194304
+  },
   "timeout": 1200,
-  "executor": {"supportedTypes": ["local"], "preferredType": "local"}
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 360,
+    "height": 480,
+    "collapsed": false,
+    "apiVersion": 1
+  }
 }

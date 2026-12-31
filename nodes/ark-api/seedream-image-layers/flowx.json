@@ -4,11 +4,19 @@
   "description": "Seedream 图层拆分：把单张图拆成 1 张底图 + 多个带透明通道的 PNG 图层（5.5 最多 99 层、5.0 最多 16 层），返回每层的 z_index / name / description / bounding_box，5.5 可选富文本 OCR。适合角色卡、电商图的分层素材与重新排版。任一图层失败则整体报错（不支持部分成功）。",
   "version": "1.0.0",
   "author": "LerkoX",
-  "tags": ["image", "seedream", "ark", "cloud"],
+  "tags": [
+    "image",
+    "seedream",
+    "ark",
+    "cloud"
+  ],
   "icon": "🗂️",
   "language": "python",
   "entry": "main.py",
-  "files": ["flowx_client.py", "ark_api.py"],
+  "files": [
+    "flowx_client.py",
+    "ark_api.py"
+  ],
   "parameters": [
     {
       "name": "image",
@@ -118,14 +126,53 @@
     "OUTPUT_DIR": "{{ Param.output_dir }}"
   },
   "outputs": [
-    {"name": "base_path", "type": "string", "description": "底图本地路径（z_index=0）"},
-    {"name": "layer_paths", "type": "string", "description": "图层 PNG 本地路径 JSON 数组（按 z_index 升序）"},
-    {"name": "layers", "type": "string", "description": "图层详情 JSON 数组：path / z_index / name / description / bounding_box / text_recognition"},
-    {"name": "count", "type": "integer", "description": "图层数量（不含底图）"},
-    {"name": "model", "type": "string", "description": "实际使用的模型"},
-    {"name": "elapsed_seconds", "type": "integer", "description": "耗时（秒）"}
+    {
+      "name": "base_path",
+      "type": "string",
+      "description": "底图本地路径（z_index=0）"
+    },
+    {
+      "name": "layer_paths",
+      "type": "string",
+      "description": "图层 PNG 本地路径 JSON 数组（按 z_index 升序）"
+    },
+    {
+      "name": "layers",
+      "type": "string",
+      "description": "图层详情 JSON 数组：path / z_index / name / description / bounding_box / text_recognition"
+    },
+    {
+      "name": "count",
+      "type": "integer",
+      "description": "图层数量（不含底图）"
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "description": "实际使用的模型"
+    },
+    {
+      "name": "elapsed_seconds",
+      "type": "integer",
+      "description": "耗时（秒）"
+    }
   ],
-  "extract": {"type": "codec-block", "maxOutputSize": 8388608},
+  "extract": {
+    "type": "codec-block",
+    "maxOutputSize": 8388608
+  },
   "timeout": 1200,
-  "executor": {"supportedTypes": ["local"], "preferredType": "local"}
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 360,
+    "height": 460,
+    "collapsed": false,
+    "apiVersion": 1
+  }
 }

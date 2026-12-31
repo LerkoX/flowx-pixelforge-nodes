@@ -20,17 +20,33 @@ from ark_api import (DEFAULT_POLL_INTERVAL, SEEDANCE_MODELS, VIDEO_WAIT_TIMEOUT_
 from flowx_client import emit, param
 
 
+def _is_placeholder(v):
+    """widget 下拉占位符（如 "(不传)" / "（默认）"）视为未设置。"""
+    s = str(v or "").strip()
+    return s.startswith("(") or s.startswith("（")
+
+
 def _bool(name, default):
     raw = param(name, "")
-    if raw == "" or raw is None:
+    if raw == "" or raw is None or _is_placeholder(raw):
         return default
+    return str(raw).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _tri_bool(name):
+    """三态：未设置/占位符 → None（不传该参数）；否则 True/False。"""
+    raw = param(name, "")
+    if raw == "" or raw is None or _is_placeholder(raw):
+        return None
     return str(raw).strip().lower() in ("1", "true", "yes", "on")
 
 
 def _opt(name):
     v = param(name, "")
     v = (v or "").strip()
-    return v or None
+    if not v or _is_placeholder(v):
+        return None
+    return v
 
 
 def _sanitize(s):
@@ -98,8 +114,8 @@ def main():
             ref_audios=split_list(param("ref_audio", "")),
             ratio=_opt("ratio"), duration=_opt("duration"),
             resolution=_opt("resolution"),
-            generate_audio=_bool("generate_audio", True) if param("generate_audio", "") != "" else None,
-            watermark=_bool("watermark", False) if param("watermark", "") != "" else None,
+            generate_audio=_tri_bool("generate_audio"),
+            watermark=_tri_bool("watermark"),
             output_format=_opt("output_format"),
             return_last_frame=_bool("return_last_frame", False),
             draft=_bool("draft", False),

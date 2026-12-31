@@ -4,11 +4,19 @@
   "description": "GET /models 列出账号可见模型，并逐模型发零成本探测请求判断是否已开通（ModelNotOpen）。key 能看到模型 ≠ 已开通——未开通时调用会统一报 ModelNotOpen。探测请求必然被参数校验拒绝，不创建任务、不计费。",
   "version": "1.0.0",
   "author": "LerkoX",
-  "tags": ["seedance", "seedream", "ark", "cloud"],
+  "tags": [
+    "seedance",
+    "seedream",
+    "ark",
+    "cloud"
+  ],
   "icon": "🪪",
   "language": "python",
   "entry": "main.py",
-  "files": ["flowx_client.py", "ark_api.py"],
+  "files": [
+    "flowx_client.py",
+    "ark_api.py"
+  ],
   "parameters": [
     {
       "name": "probe_models",
@@ -38,14 +46,53 @@
     "API_KEY": "{{ Param.api_key }}"
   },
   "outputs": [
-    {"name": "models", "type": "string", "description": "账号可见的全部模型 ID（JSON 数组）"},
-    {"name": "opened", "type": "string", "description": "已开通的模型 ID（JSON 数组）"},
-    {"name": "not_opened", "type": "string", "description": "未开通的模型 ID（JSON 数组，需到方舟控制台开通）"},
-    {"name": "notes", "type": "string", "description": "逐模型探测说明（JSON 对象）"},
-    {"name": "count", "type": "integer", "description": "可见模型总数"},
-    {"name": "elapsed_seconds", "type": "integer", "description": "耗时（秒）"}
+    {
+      "name": "models",
+      "type": "string",
+      "description": "账号可见的全部模型 ID（JSON 数组）"
+    },
+    {
+      "name": "opened",
+      "type": "string",
+      "description": "已开通的模型 ID（JSON 数组）"
+    },
+    {
+      "name": "not_opened",
+      "type": "string",
+      "description": "未开通的模型 ID（JSON 数组，需到方舟控制台开通）"
+    },
+    {
+      "name": "notes",
+      "type": "string",
+      "description": "逐模型探测说明（JSON 对象）"
+    },
+    {
+      "name": "count",
+      "type": "integer",
+      "description": "可见模型总数"
+    },
+    {
+      "name": "elapsed_seconds",
+      "type": "integer",
+      "description": "耗时（秒）"
+    }
   ],
-  "extract": {"type": "codec-block", "maxOutputSize": 4194304},
+  "extract": {
+    "type": "codec-block",
+    "maxOutputSize": 4194304
+  },
   "timeout": 600,
-  "executor": {"supportedTypes": ["local"], "preferredType": "local"}
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 340,
+    "height": 280,
+    "collapsed": false,
+    "apiVersion": 1
+  }
 }

@@ -19,8 +19,15 @@ def main():
 
     page_num = int(float(param("page_num", 1) or 1))
     page_size = int(float(param("page_size", 20) or 20))
-    status = (param("status", "") or "").strip() or None
-    model = (param("model", "") or "").strip() or None
+    status = (param("status", "") or "").strip()
+    model = (param("model", "") or "").strip()
+    # widget 下拉占位符（如 "(全部)"）视为不过滤
+    if status.startswith(("(", "（")):
+        status = ""
+    if model.startswith(("(", "（")):
+        model = ""
+    status = status or None
+    model = model or None
 
     t0 = time.time()
     try:

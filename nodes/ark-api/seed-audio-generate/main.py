@@ -22,16 +22,23 @@ from ark_api import (AUDIO_TIMEOUT_DEFAULT, SEED_AUDIO_MODELS, ArkClient, ArkErr
 from flowx_client import emit, param
 
 
+def _is_placeholder(v):
+    s = str(v or "").strip()
+    return s.startswith("(") or s.startswith("（")
+
+
 def _opt(name):
     v = (param(name, "") or "").strip()
-    return v or None
+    if not v or _is_placeholder(v):
+        return None
+    return v
 
 
 def _bool_opt(name):
-    raw = (param(name, "") or "").strip().lower()
-    if raw == "":
+    raw = (param(name, "") or "").strip()
+    if raw == "" or _is_placeholder(raw):
         return None
-    return raw in ("1", "true", "yes", "on")
+    return raw.lower() in ("1", "true", "yes", "on")
 
 
 def _sanitize(s):
@@ -111,6 +118,7 @@ def main():
 
     emit(request_id=request_id,
          file_paths=json.dumps(paths, ensure_ascii=False),
+         file_path=(paths[0] if paths else ""),
          urls=json.dumps(urls, ensure_ascii=False),
          count=len(paths),
          model=resp.get("model") or model,

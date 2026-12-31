@@ -78,7 +78,7 @@ import urllib.request
 
 # --- F1 族版本化（dev-plan §47）：算子身份 = 实现内容 ------------------------
 # OP_VERSION 由 nodes/_tools/sync-common.py 依本文件内容自动改写（幂等），禁止手改。
-OP_VERSION = "209b699a448d"
+OP_VERSION = "88384f7f8dce"
 OP_FAMILY = "tela"  # 必须等于本文件 stem（gate J 校验）
 
 
@@ -577,6 +577,8 @@ def _pil_to_file(pil, path):
 
 
 def _new_work(prefix):
+    # 顺手清理上一轮 adopt 删源后留下的空工作目录 / 超过阈值的旧目录
+    _clean_old_tmp()
     os.makedirs(TMP_ROOT, exist_ok=True)
     d = os.path.join(TMP_ROOT,
                      f"{prefix}_{int(time.time())}_{random.randint(1000, 9999)}")

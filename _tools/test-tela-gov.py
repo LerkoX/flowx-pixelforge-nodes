@@ -49,6 +49,20 @@ check("vram_budget 解析 8gb", tela._parse_vram_budget_mb("8gb") == 8192)
 check("vram_budget 解析 auto=0", tela._parse_vram_budget_mb("auto") == 0)
 check("vram_budget 解析 512mb", tela._parse_vram_budget_mb("512mb") == 512)
 
+# 磁盘余量检查：阈值调高应拒绝（返回/抛 RuntimeError）
+with tempfile.TemporaryDirectory() as d:
+    old_root, old_min = tela.TMP_ROOT, tela.MIN_DISK_FREE_MB
+    tela.TMP_ROOT, tela.MIN_DISK_FREE_MB = os.path.join(d, "tmp", "tela"), 0
+    check("磁盘检查正常返回", isinstance(tela._check_disk_space(), int))
+    tela.MIN_DISK_FREE_MB = 10**9
+    try:
+        tela._check_disk_space()
+        check("磁盘余量不足应报错", False)
+    except RuntimeError as e:
+        check("磁盘余量不足应报错", "磁盘可用" in str(e))
+    finally:
+        tela.TMP_ROOT, tela.MIN_DISK_FREE_MB = old_root, old_min
+
 # 2. 取消：轮询中发现取消 → 抛异常 + finally DELETE /v1/videos/{id}
 class Handler(BaseHTTPRequestHandler):
     deleted = []

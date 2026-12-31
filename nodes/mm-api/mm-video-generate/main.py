@@ -4,6 +4,10 @@ MiniMax-H3 走 v2（content 数组 + 轮询 /v2/query），Hailuo 系列走 v1�
 本地媒体自动处理：≤上限 base64 data URI；超限自动 /v1/files/upload 转 mm_file://。
 SIGTERM（终止执行）时在宽限期内退出并保留 task_id——云端任务不会取消，
 可用 mm-video-query 续查取货。
+
+**1.1.0 起本节点只做「提交 + 轮询 + 落盘」**：提示词/规格/参考媒体/凭证全部由
+上游编排节点提供（mm-video-prompt / mm-video-size / mm-video-refs|mm-video-frames /
+mm-api-auth），不再内置任何字面默认值——缺参数会直接点名该接哪个节点。
 """
 import json
 import os
@@ -18,9 +22,16 @@ from minimax_api import (VIDEO_V2_MODEL, VIDEO_WAIT_TIMEOUT_DEFAULT, MinimaxClie
 
 
 def split_list(s):
-    """JSON 数组 / 逗号 / 换行分隔 -> 路径列表。"""
+    """JSON 数组 / 逗号 / 换行分隔 -> 路径列表。
+
+    额外兜底：上游节点输出**空数组**时，Studio 的绑定渲染会给出 Go 占位串
+    （如 `<[]interface {} Value>`），这里当空处理并告警，避免下游把它当路径。
+    """
     s = (s or "").strip()
     if not s:
+        return []
+    if s.startswith("<") and s.endswith(">"):
+        print("[warn] 忽略空值占位：%s（上游输出为空数组）" % s, flush=True)
         return []
     if s.startswith("["):
         try:
@@ -40,21 +51,40 @@ def sanitize(s):
     return re.sub(r"[^A-Za-z0-9_.-]", "_", s or "mm")
 
 
+def _require(name, value, source):
+    """编排节点拆分后本节点不再有字面默认值——缺失即点名该接哪个上游节点。"""
+    v = str(value or "").strip()
+    if not v:
+        raise SystemExit(
+            "[error] mm-video-generate: 缺少参数 %s —— 请接 %s 节点"
+            "（1.1.0 起不再内置默认值）" % (name, source))
+    return v
+
+
 def main():
+    prompt = _require("prompt", param("prompt", ""), "mm-video-prompt")
+    model = _require("model", param("model", ""), "mm-api-auth")
+    wait_mode = _require("wait_mode", param("wait_mode", ""), "mm-api-auth") == "submit_wait"
+    region = _require("region", param("region", ""), "mm-api-auth")
+    resolution = _require("resolution", param("resolution", ""), "mm-video-size")
+    ratio = _require("ratio", param("ratio", ""), "mm-video-size")
+    duration_raw = _require("duration", param("duration", ""), "mm-video-size")
+    poll_raw = _require("poll_interval", param("poll_interval", ""), "mm-api-auth")
+    prefix_raw = _require("filename_prefix", param("filename_prefix", ""), "mm-api-auth")
+    out_dir_raw = _require("output_dir", param("output_dir", ""), "mm-api-auth")
     key = param("api_key", "") or os.environ.get("MINIMAX_API_KEY", "")
-    region = param("region", "cn") or "cn"
+    if not key:
+        raise SystemExit("[error] mm-video-generate: 缺少 api_key —— 请接 mm-api-auth 节点"
+                         "或设置执行机环境变量 MINIMAX_API_KEY")
+    try:
+        duration = int(float(duration_raw))
+        poll_interval = int(float(poll_raw))
+    except (TypeError, ValueError):
+        raise SystemExit("[error] mm-video-generate: duration/poll_interval 必须是整数秒"
+                         "（duration=%r poll_interval=%r）" % (duration_raw, poll_raw))
     cli = MinimaxClient(key, region=region)
-    model = param("model", VIDEO_V2_MODEL)
-    wait_mode = (param("wait_mode", "submit_wait") or "submit_wait") == "submit_wait"
-    prompt = param("prompt", "")
-    duration = int(float(param("duration", 5) or 0))
-    resolution = (param("resolution", "768P") or "").strip()
-    ratio = (param("ratio", "") or "").strip()
-    if ratio in ("(auto)", "auto(默认)"):
-        ratio = ""  # widget 下拉占位符：不传
-    poll_interval = int(param("poll_interval", 10) or 10)
-    out_dir = os.path.expanduser(param("output_dir", "~/flowx-output"))
-    prefix = sanitize(param("filename_prefix", "mm-video"))
+    out_dir = os.path.expanduser(out_dir_raw)
+    prefix = sanitize(prefix_raw)
 
     first_frame = param("first_frame", "") or None
     last_frame = param("last_frame", "") or None

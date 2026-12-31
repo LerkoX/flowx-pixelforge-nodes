@@ -1,0 +1,99 @@
+{
+  "name": "mm-video-size",
+  "displayName": "MM 视频规格",
+  "description": "MiniMax 云端视频规格编排（纯本地，不调 API）：按模型校验 resolution / ratio / duration（H3：768P|2K、4~15s 整数、adaptive 仅帧/参考模式；Hailuo-02：768P|1080P、6|10s；T2V-01 系固定 5s），输出三个字段绑到 mm-video-generate。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "minimax",
+    "cloud",
+    "config"
+  ],
+  "icon": "📐",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py"
+  ],
+  "parameters": [
+    {
+      "name": "model",
+      "type": "string",
+      "required": false,
+      "default": "MiniMax-H3",
+      "description": "目标模型（可绑 mm-api-auth.model）；决定校验口径"
+    },
+    {
+      "name": "resolution",
+      "type": "string",
+      "required": false,
+      "default": "768P",
+      "description": "分辨率：H3 = 768P / 2K；Hailuo-02 = 768P / 1080P"
+    },
+    {
+      "name": "ratio",
+      "type": "string",
+      "required": false,
+      "default": "16:9",
+      "description": "画面比例（仅 H3/v2）：adaptive（帧/参考模式默认）/ 21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16。纯文生视频必须具体比例"
+    },
+    {
+      "name": "duration",
+      "type": "integer",
+      "required": false,
+      "default": 5,
+      "description": "时长秒：H3 = 4~15 整数；Hailuo-02 = 6 或 10；T2V-01 系固定 5"
+    }
+  ],
+  "env": {
+    "MODEL": "{{ Param.model }}",
+    "RESOLUTION": "{{ Param.resolution }}",
+    "RATIO": "{{ Param.ratio }}",
+    "DURATION": "{{ Param.duration }}"
+  },
+  "outputs": [
+    {
+      "name": "resolution",
+      "type": "string",
+      "description": "分辨率（接 mm-video-generate.resolution）"
+    },
+    {
+      "name": "ratio",
+      "type": "string",
+      "description": "画面比例（接 mm-video-generate.ratio）"
+    },
+    {
+      "name": "duration",
+      "type": "integer",
+      "description": "时长秒（接 mm-video-generate.duration）"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "规格摘要（如 MiniMax-H3 · 768P · 16:9 · 10s）"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

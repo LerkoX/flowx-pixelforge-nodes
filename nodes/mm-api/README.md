@@ -11,7 +11,13 @@ MiniMax 云端，不依赖 flowx 推理服务（无 server_op.py、无 service_u
 
 | 节点 | 云端端点 | 说明 |
 |---|---|---|
-| `mm-video-generate` | `/v2/video_generation` + 轮询 | **MiniMax-H3 云端版**（首帧/尾帧/参考图≤9/参考视频≤3/参考音频≤3），Hailuo 系列走 v1；submit_wait / submit_only 双模式；本地媒体超限自动上传转 `mm_file://` |
+| `mm-video-generate` | `/v2/video_generation` + 轮询 | **MiniMax-H3 云端版**（首帧/尾帧/参考图≤9/参考视频≤3/参考音频≤3），Hailuo 系列走 v1；submit_wait / submit_only 双模式；本地媒体超限自动上传转 `mm_file://`。**1.1.0 起只做提交+轮询+落盘**，其余全部由下列编排节点绑定 |
+| `mm-image-load` | —（纯本地） | 图片加载 + 云端约束预检 + **画布预览**（就地缩略图 / 直读本地 / 执行后结果预览）；输出 path 接 refs/frames |
+| `mm-video-prompt` | —（纯本地） | 提示词整理 + 长度校验（H3 ≤7000）+ 参考标签/声音描述提示 |
+| `mm-video-size` | —（纯本地） | resolution / ratio / duration 按模型校验（H3 / Hailuo-02 / T2V-01 系） |
+| `mm-video-refs` | —（纯本地） | 参考媒体编排：image_1..image_9 接 `mm-image-load.path`，+ 参考视频/音频；校验 ≤9/≤3/≤3、总数 ≤12、音频须搭配图或视频、时长与体积 |
+| `mm-video-frames` | —（纯本地） | 首帧/尾帧（各 ≤1，与参考媒体模式互斥） |
+| `mm-api-auth` | —（纯本地） | api_key / region / model / wait_mode / 轮询 / 落盘目录，多流水线共用；key 不打印 |
 | `mm-video-query` | `/v2/query/video_generation/{id}` | 查询任务状态并可选下载；配合 submit_only / 取回中断遗留任务 |
 | `mm-image-generate` | `/v1/images/generations` | MiniMax-H3-Image 文生图（area 1K/2K/4K，n≤10，长轮询 ~610s） |
 | `mm-image-edit` | `/v1/images/edits` | H3-Image 编辑：1~16 参考图 + `<Picture N>` 语法（角色卡/换装/多图融合） |
@@ -28,6 +34,27 @@ MiniMax 云端，不依赖 flowx 推理服务（无 server_op.py、无 service_u
    - **订阅（TokenPlan）key 也能跑 H3 视频/图像**（2026-12-31 真机实测，cn 区）；但各账号开放的模型/用途不同，见下节
 2. `flowx-studio node import --type folder --path <节点目录>`（或批量导入全部 `mm-*` 目录）
 3. 画布接线：媒体文件用 `load-image`/`load-video` 落盘路径传入；产物路径接 `save-video` 类节点或直接在节点 widget 预览播放
+
+
+## H3 视频拆分编排（1.1.0 起）
+
+`mm-video-generate` 从「16 参数大节点」拆成 **生成 + 6 个纯本地编排节点**（照 magi2 范式），
+画布上每个环节可见、可单独调，约束在提交前就拦掉：
+
+```
+mm-image-load ×N ──path──> mm-video-refs ──ref_images/ref_videos/ref_audio──┐
+                          mm-video-frames ──first_frame/last_frame──────────┤（与 refs 互斥）
+mm-video-prompt ──prompt────────────────────────────────────────────────────┤
+mm-video-size ──resolution/ratio/duration───────────────────────────────────┤
+mm-api-auth ──model/wait_mode/region/api_key/poll_interval/prefix/out_dir───┤
+                                                                            ▼
+                                                              mm-video-generate ──> file_path
+```
+
+- 生成节点**不再内置任何字面默认值**：缺参数会直接点名该接哪个节点（如「缺少 duration —— 请接 mm-video-size」）。
+- 图片逐张走 `mm-image-load`（画布每张都看得见，不会路径填错却不知道）；`mm-video-refs` 的编号顺序即 `<Picture N>` 顺序。
+- 预览三件套：`kind:'file'` 就地缩略图 + `mediaImageParam` 直读本地 + 执行后 `emit_media(kind="result", path=...)`。
+- 单测：`python3 nodes/mm-api/tests/test_mm_split.py`（31 例，不发网络请求）。
 
 ## 关键约束（云端硬性）
 

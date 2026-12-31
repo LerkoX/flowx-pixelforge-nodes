@@ -85,6 +85,8 @@ def targets(name, node_dir):
         return "image_montage" in body   # 拼图节点（B5/52.2）
     if name == "minimax_api.py":
         return node_dir.name.startswith("mm-")  # MiniMax 云 API SDK 内核（原 flowx-minimax-nodes lib/）
+    if name == "mm_image_probe.py":
+        return "mm_image_probe" in body  # 云端图片素材探测（mm-image-load / mm-video-frames 共用）
     return False
 
 

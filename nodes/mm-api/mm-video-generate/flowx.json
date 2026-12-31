@@ -1,8 +1,8 @@
 {
   "name": "mm-video-generate",
   "displayName": "MM 视频生成（MiniMax 云端）",
-  "description": "调 MiniMax 官方云 API 生成视频：MiniMax-H3 走 v2（首帧/尾帧/参考图≤9/参考视频≤3/参考音频≤3），Hailuo 系列走 v1。纯客户端节点（不走推理服务），产物落盘 ~/flowx-output 供画布播放。需要按量付费 API key（H3 不支持 TokenPlan/OAuth key）。",
-  "version": "1.0.0",
+  "description": "MiniMax 官方云 API 视频生成（纯客户端，不走推理服务）。**1.1.0 起只做「提交 + 轮询 + 落盘」**：prompt 接 mm-video-prompt、resolution/ratio/duration 接 mm-video-size、参考媒体接 mm-video-refs（或首尾帧接 mm-video-frames，二者互斥）、model/wait_mode/region/api_key/poll_interval/filename_prefix/output_dir 接 mm-api-auth——本节点不再内置任何字面默认值，缺参数会点名该接哪个节点。MiniMax-H3 走 v2（参考图≤9/参考视频≤3/参考音频≤3），Hailuo 系列走 v1。",
+  "version": "1.1.0",
   "author": "LerkoX",
   "tags": [
     "video",
@@ -20,113 +20,104 @@
     {
       "name": "prompt",
       "type": "string",
-      "description": "视频描述。MiniMax-H3 ≤7000 字符；纯文生视频（无任何帧/参考输入）时 ratio 必须为具体比例。分镜/连续性需求参考官方 storyboard 模板（时间轴+角色锁定+道具状态）",
-      "required": true
+      "required": true,
+      "description": "提示词（接 mm-video-prompt.prompt）"
     },
     {
       "name": "model",
       "type": "string",
-      "description": "模型名：MiniMax-H3（v2，支持参考媒体，默认）或 Hailuo 系列（v1）：T2V-01 / T2V-01-Director / I2V-01 / I2V-01-live / MiniMax-Hailuo-02 / MiniMax-Hailuo-2.3",
-      "required": false,
-      "default": "MiniMax-H3"
+      "required": true,
+      "description": "模型（接 mm-api-auth.model）：MiniMax-H3 走 v2，其余 Hailuo/T2V/I2V 走 v1"
     },
     {
       "name": "wait_mode",
       "type": "string",
-      "description": "submit_wait=提交并轮询到完成后下载落盘；submit_only=仅提交返回 task_id（配合 mm-video-query 异步取货）",
-      "required": false,
-      "default": "submit_wait"
+      "required": true,
+      "description": "执行方式（接 mm-api-auth.wait_mode）：submit_wait / submit_only"
     },
     {
       "name": "first_frame",
       "type": "string",
-      "description": "首帧图：本地路径 / http(s) URL / mm_file://<id>。jpg/png/webp ≤30MB。H3 下首尾帧模式与参考媒体模式互斥",
       "required": false,
+      "description": "首帧图（接 mm-video-frames.first_frame）；与参考媒体互斥",
       "default": ""
     },
     {
       "name": "last_frame",
       "type": "string",
-      "description": "尾帧图（首尾帧模式），约束同 first_frame",
       "required": false,
+      "description": "尾帧图（接 mm-video-frames.last_frame）；与参考媒体互斥",
       "default": ""
     },
     {
       "name": "ref_images",
       "type": "string",
-      "description": "参考图列表：JSON 数组或逗号/换行分隔的路径，最多 9 张（H3）；与首尾帧互斥；与参考视频/音频混合总数 ≤12",
       "required": false,
+      "description": "参考图列表（接 mm-video-refs.ref_images，JSON 数组/逗号分隔，≤9）",
       "default": ""
     },
     {
       "name": "ref_videos",
       "type": "string",
-      "description": "参考视频列表（同上格式）：最多 3 个，MP4/MOV H.264/H.265，各 2-15 秒（总 ≤15s），单文件 ≤50MB",
       "required": false,
+      "description": "参考视频列表（接 mm-video-refs.ref_videos，≤3）",
       "default": ""
     },
     {
       "name": "ref_audio",
       "type": "string",
-      "description": "参考音频列表（同上格式）：最多 3 个，MP3/WAV 各 2-15 秒（总 ≤15s）；必须搭配至少一个参考图或参考视频",
       "required": false,
+      "description": "参考音频列表（接 mm-video-refs.ref_audio，≤3，须搭配图/视频）",
       "default": ""
-    },
-    {
-      "name": "duration",
-      "type": "integer",
-      "description": "时长（秒）。H3: 4~15 整数；Hailuo-02: 6 或 10；T2V-01 固定 5（传 0 用模型默认）",
-      "required": false,
-      "default": 5
     },
     {
       "name": "resolution",
       "type": "string",
-      "description": "分辨率。H3: 768P / 2K；Hailuo-02: 768P / 1080P。留空用默认",
-      "required": false,
-      "default": "768P"
+      "required": true,
+      "description": "分辨率（接 mm-video-size.resolution）"
     },
     {
       "name": "ratio",
       "type": "string",
-      "description": "画面比例（仅 H3/v2）：adaptive（帧/参考模式默认）/ 21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16。纯文生视频必须具体比例，留空则用 16:9",
-      "required": false,
-      "default": ""
+      "required": true,
+      "description": "画面比例（接 mm-video-size.ratio）"
+    },
+    {
+      "name": "duration",
+      "type": "integer",
+      "required": true,
+      "description": "时长秒（接 mm-video-size.duration）"
     },
     {
       "name": "region",
       "type": "string",
-      "description": "API 区域：cn（api.minimaxi.com）/ global（api.minimax.io）/ auto（鉴权失败自动换区重试一次）。key 必须与区域匹配",
-      "required": false,
-      "default": "cn"
+      "required": true,
+      "description": "API 区域（接 mm-api-auth.region）"
     },
     {
       "name": "api_key",
       "type": "string",
-      "description": "MiniMax API key（sk- 开头）；留空回退执行机环境变量 MINIMAX_API_KEY。H3 需要 Pay-as-you-go 按量付费 key",
       "required": false,
+      "description": "API key（接 mm-api-auth.api_key；留空回退执行机环境变量 MINIMAX_API_KEY）",
       "default": ""
     },
     {
       "name": "poll_interval",
       "type": "integer",
-      "description": "轮询间隔（秒），官方纪律 ≥10",
-      "required": false,
-      "default": 10
+      "required": true,
+      "description": "轮询间隔秒（接 mm-api-auth.poll_interval，≥10）"
     },
     {
       "name": "filename_prefix",
       "type": "string",
-      "description": "产物文件名前缀（自动追加时间戳与 .mp4）",
-      "required": false,
-      "default": "mm-video"
+      "required": true,
+      "description": "文件名前缀（接 mm-api-auth.filename_prefix）"
     },
     {
       "name": "output_dir",
       "type": "string",
-      "description": "落盘目录（须在 Studio 媒体白名单内，默认 ~/flowx-output）",
-      "required": false,
-      "default": "~/flowx-output"
+      "required": true,
+      "description": "落盘目录（接 mm-api-auth.output_dir）"
     }
   ],
   "env": {
@@ -138,9 +129,9 @@
     "REF_IMAGES": "{{ Param.ref_images }}",
     "REF_VIDEOS": "{{ Param.ref_videos }}",
     "REF_AUDIO": "{{ Param.ref_audio }}",
-    "DURATION": "{{ Param.duration }}",
     "RESOLUTION": "{{ Param.resolution }}",
     "RATIO": "{{ Param.ratio }}",
+    "DURATION": "{{ Param.duration }}",
     "REGION": "{{ Param.region }}",
     "API_KEY": "{{ Param.api_key }}",
     "POLL_INTERVAL": "{{ Param.poll_interval }}",

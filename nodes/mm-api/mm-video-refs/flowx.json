@@ -1,0 +1,171 @@
+{
+  "name": "mm-video-refs",
+  "displayName": "MM 视频参考媒体",
+  "description": "MiniMax 云端视频参考媒体编排（纯本地，不调 API）：image_1..image_9 接 mm-image-load.path（每张都有预览），外加参考视频/音频；校验 ≤9/≤3/≤3、混合总数 ≤12、音频须搭配图或视频、单片段 2~15.08s 与每类总时长 ≤15.08s、体积上限。输出 ref_images/ref_videos/ref_audio（JSON 数组）绑到 mm-video-generate。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "minimax",
+    "cloud",
+    "config"
+  ],
+  "icon": "🎛️",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "mm_image_probe.py"
+  ],
+  "parameters": [
+    {
+      "name": "image_1",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "参考图 1（接 mm-image-load.path；Picture 1）；留空跳过"
+    },
+    {
+      "name": "image_2",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "参考图 2（接 mm-image-load.path；Picture 2）；留空跳过"
+    },
+    {
+      "name": "image_3",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "参考图 3（接 mm-image-load.path；Picture 3）；留空跳过"
+    },
+    {
+      "name": "image_4",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "参考图 4（接 mm-image-load.path；Picture 4）；留空跳过"
+    },
+    {
+      "name": "image_5",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "参考图 5（接 mm-image-load.path；Picture 5）；留空跳过"
+    },
+    {
+      "name": "image_6",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "参考图 6（接 mm-image-load.path；Picture 6）；留空跳过"
+    },
+    {
+      "name": "image_7",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "参考图 7（接 mm-image-load.path；Picture 7）；留空跳过"
+    },
+    {
+      "name": "image_8",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "参考图 8（接 mm-image-load.path；Picture 8）；留空跳过"
+    },
+    {
+      "name": "image_9",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "参考图 9（接 mm-image-load.path；Picture 9）；留空跳过"
+    },
+    {
+      "name": "videos",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "参考视频（≤3，各 2~15.08s，≤50MiB）：逗号/换行分隔的本地路径或 URL"
+    },
+    {
+      "name": "audios",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "参考音频（≤3，各 2~15.08s，≤15MiB）：逗号/换行分隔；必须搭配图或视频"
+    }
+  ],
+  "env": {
+    "IMAGE_1": "{{ Param.image_1 }}",
+    "IMAGE_2": "{{ Param.image_2 }}",
+    "IMAGE_3": "{{ Param.image_3 }}",
+    "IMAGE_4": "{{ Param.image_4 }}",
+    "IMAGE_5": "{{ Param.image_5 }}",
+    "IMAGE_6": "{{ Param.image_6 }}",
+    "IMAGE_7": "{{ Param.image_7 }}",
+    "IMAGE_8": "{{ Param.image_8 }}",
+    "IMAGE_9": "{{ Param.image_9 }}",
+    "VIDEOS": "{{ Param.videos }}",
+    "AUDIOS": "{{ Param.audios }}"
+  },
+  "outputs": [
+    {
+      "name": "ref_images",
+      "type": "string",
+      "description": "参考图路径 JSON 数组（接 mm-video-generate.ref_images）"
+    },
+    {
+      "name": "ref_videos",
+      "type": "string",
+      "description": "参考视频路径 JSON 数组（接 mm-video-generate.ref_videos）"
+    },
+    {
+      "name": "ref_audio",
+      "type": "string",
+      "description": "参考音频路径 JSON 数组（接 mm-video-generate.ref_audio）"
+    },
+    {
+      "name": "n_images",
+      "type": "integer",
+      "description": "参考图数量"
+    },
+    {
+      "name": "n_videos",
+      "type": "integer",
+      "description": "参考视频数量"
+    },
+    {
+      "name": "n_audios",
+      "type": "integer",
+      "description": "参考音频数量"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "汇总（如 图 3 · 视频 0 · 音频 0（共 3/12））"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 340,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 180,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

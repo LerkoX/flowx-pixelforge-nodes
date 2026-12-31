@@ -1,0 +1,79 @@
+{
+  "name": "mm-video-frames",
+  "displayName": "MM 视频首尾帧",
+  "description": "MiniMax 云端视频首帧/尾帧编排（纯本地，不调 API）：各最多 1 张，校验格式/体积/边长/宽高比；与参考媒体模式（mm-video-refs）互斥。输出 first_frame / last_frame 绑到 mm-video-generate。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "minimax",
+    "cloud",
+    "config"
+  ],
+  "icon": "🎞️",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "mm_image_probe.py"
+  ],
+  "parameters": [
+    {
+      "name": "first_frame",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "首帧图（本地路径或 http(s) URL；本地路径走完整校验，URL 原样透传）"
+    },
+    {
+      "name": "last_frame",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "尾帧图（约束同 first_frame）；首尾帧都给即首尾帧插值"
+    }
+  ],
+  "env": {
+    "FIRST_FRAME": "{{ Param.first_frame }}",
+    "LAST_FRAME": "{{ Param.last_frame }}"
+  },
+  "outputs": [
+    {
+      "name": "first_frame",
+      "type": "string",
+      "description": "首帧路径（接 mm-video-generate.first_frame；空=未给）"
+    },
+    {
+      "name": "last_frame",
+      "type": "string",
+      "description": "尾帧路径（接 mm-video-generate.last_frame；空=未给）"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "规格摘要"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 300,
+    "height": 380,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 120,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

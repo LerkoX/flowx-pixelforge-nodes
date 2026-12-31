@@ -1,0 +1,73 @@
+{
+  "name": "mm-video-prompt",
+  "displayName": "MM 视频提示词",
+  "description": "MiniMax 云端视频提示词编排（纯本地，不调 API）：整理空白、按模型校验长度（H3 ≤7000 字符）、提示参考标签与声音描述写法，输出 prompt 绑到 mm-video-generate.prompt。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "minimax",
+    "cloud",
+    "config"
+  ],
+  "icon": "✍️",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py"
+  ],
+  "parameters": [
+    {
+      "name": "prompt",
+      "type": "string",
+      "required": true,
+      "default": "",
+      "description": "视频描述。MiniMax-H3 ≤7000 字符；参考媒体模式下用 <Picture N>/<Video N>/<Audio N> 点名参考；H3 会自行生成音轨，建议写明环境音/配乐"
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "required": false,
+      "default": "MiniMax-H3",
+      "description": "目标模型（可绑 mm-api-auth.model）：MiniMax-H3 走 v2 长度校验，其余 Hailuo/T2V/I2V 走 v1"
+    }
+  ],
+  "env": {
+    "PROMPT": "{{ Param.prompt }}",
+    "MODEL": "{{ Param.model }}"
+  },
+  "outputs": [
+    {
+      "name": "prompt",
+      "type": "string",
+      "description": "整理后的提示词（接 mm-video-generate.prompt）"
+    },
+    {
+      "name": "length",
+      "type": "integer",
+      "description": "提示词字符数"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 360,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

@@ -1,0 +1,84 @@
+{
+  "name": "mm-image-load",
+  "displayName": "MM 图片加载（云端素材）",
+  "description": "纯本地图片加载与云端约束预检（不调任何 API、不经推理服务）：校验 MiniMax H3 图片素材硬约束（jpg/png/webp、≤30MiB、边长 256~5760、宽高比 0.4~2.5），输出本地路径绑到 mm-video-refs / mm-video-frames。画布上带就地预览（选择/拖入即出缩略图）+ 执行后结果预览。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "image",
+    "minimax",
+    "cloud"
+  ],
+  "icon": "🖼️",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "mm_image_probe.py"
+  ],
+  "parameters": [
+    {
+      "name": "image_path",
+      "type": "string",
+      "required": true,
+      "description": "本地图片路径（支持 ~ 展开）。画布控件支持「📁 选择文件」或拖入上传（落 ~/flowx-input/uploads/），选中即就地预览"
+    }
+  ],
+  "env": {
+    "IMAGE_PATH": "{{ Param.image_path }}"
+  },
+  "outputs": [
+    {
+      "name": "path",
+      "type": "string",
+      "description": "图片绝对路径（接 mm-video-refs.image_N / mm-video-frames.first_frame|last_frame）"
+    },
+    {
+      "name": "width",
+      "type": "integer",
+      "description": "图片宽（px）"
+    },
+    {
+      "name": "height",
+      "type": "integer",
+      "description": "图片高（px）"
+    },
+    {
+      "name": "size_kb",
+      "type": "integer",
+      "description": "文件大小（KB）"
+    },
+    {
+      "name": "mime",
+      "type": "string",
+      "description": "MIME 类型"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "规格摘要（如 1994×1102 · 2.2MB · image/png）"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 300,
+    "height": 360,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 120,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

@@ -26,7 +26,7 @@
     {
       "name": "purpose",
       "type": "string",
-      "description": "上传用途标识（API multipart 字段 purpose），默认 file_input",
+      "description": "上传用途标识（API multipart 字段 purpose）。默认 file_input（通用）；部分订阅 key 只开放 retrieval / fine-tune / voice_clone 且限制扩展名，此时报 invalid file purpose —— 该 key 不支持通用上传，大媒体请改用 http(s) URL",
       "required": false,
       "default": "file_input"
     },

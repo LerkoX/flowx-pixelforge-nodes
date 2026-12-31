@@ -32,7 +32,15 @@ VIDEO_V2_MODEL = "MiniMax-H3"
 IMAGE_H3_MODEL = "MiniMax-H3-Image"
 IMAGE_V1_MODEL = "image-01"
 TTS_DEFAULT_MODEL = "speech-2.8-hd"
-STT_DEFAULT_MODEL = "speech-02-stt"
+# 2026-12-31 真机实测（订阅/TokenPlan key）：STT 只开放 asr-1.0，speech-02-stt 报
+# `invalid model ... must be one of asr-1.0`；故默认改 asr-1.0，失败时按 STT_FALLBACK_MODELS 回退。
+STT_DEFAULT_MODEL = "asr-1.0"
+STT_FALLBACK_MODELS = ("speech-02-stt", "speech-2.8-stt")
+
+# 上传用途：通用 file_input 在部分订阅 key 上不可用（只开放 retrieval/fine-tune/voice_clone
+# 且限制扩展名），节点默认仍用 file_input，报错时给出可选值提示。
+UPLOAD_DEFAULT_PURPOSE = "file_input"
+UPLOAD_KNOWN_PURPOSES = ("file_input", "retrieval", "fine-tune", "voice_clone", "t2a_async")
 
 # v2 (MiniMax-H3) 请求约束 —— cli/src/video/v2.ts
 VIDEO_V2_RESOLUTIONS = ("768P", "2K")
@@ -78,7 +86,9 @@ ERR_HINTS = {
     1008: "余额不足(HTTP 402)，请充值后重试",
     1026: "prompt 或媒体内容被风控拒绝，请修改内容后重试",
     1027: "prompt 或媒体内容被风控拒绝，请修改内容后重试",
-    2013: "当前套餐不支持该模型：MiniMax-H3 需要 Pay-as-you-go 按量付费 key（OAuth / TokenPlan 不支持）",
+    2013: "参数不合法或当前套餐不支持（invalid params / empty field / unknown model / 套餐不含该模型）。"
+          "H3 视频图像在按量 key 与部分订阅 key 上均可用；若报 unknown model 说明该账号未开放此模型，"
+          "若报 empty field 多为请求体字段结构不被该网关接受",
     2038: "账号需先完成实名认证（开放平台用户中心）",
     1033: "服务临时错误，稍后重试",
 }
@@ -267,17 +277,34 @@ class MinimaxClient:
         with open(path, "rb") as f:
             return "data:%s;base64,%s" % (mime, base64.b64encode(f.read()).decode("ascii"))
 
-    def file_upload(self, path, purpose="file_input"):
-        """POST /v1/files/upload（multipart: file + purpose）-> file_id。"""
+    def file_upload(self, path, purpose=UPLOAD_DEFAULT_PURPOSE):
+        """POST /v1/files/upload（multipart: file + purpose）-> file_id。
+
+        purpose 各账号开放范围不同：通用 `file_input` 在部分订阅 key 上会报
+        `invalid file purpose`（只开放 retrieval / fine-tune / voice_clone 且限制扩展名）。
+        这里不自动换 purpose（语义不同，retrieval 只收文档类扩展名），仅在报错时给出可选值。
+        """
         path = os.path.expanduser(str(path))
         if not os.path.isfile(path):
             raise MinimaxError(0, "上传文件不存在: %s" % path)
         mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
         with open(path, "rb") as f:
             fbytes = f.read()
-        resp = self.post("/v1/files/upload",
-                         data={"purpose": purpose},
-                         files={"file": (os.path.basename(path), fbytes, mime)})
+        try:
+            resp = self.post("/v1/files/upload",
+                             data={"purpose": purpose},
+                             files={"file": (os.path.basename(path), fbytes, mime)})
+        except MinimaxError as e:
+            msg = (e.status_msg or "").lower()
+            if "purpose" in msg or "ext" in msg:
+                raise MinimaxError(
+                    e.status_code,
+                    "%s（purpose=%s）。该账号开放的用途/扩展名有限，常见可选值：%s；"
+                    "若全部被拒说明此 key 不支持通用文件上传，"
+                    "大媒体请改用 http(s) URL 或压缩到 data URI 上限内"
+                    % (e.status_msg, purpose, ", ".join(UPLOAD_KNOWN_PURPOSES)),
+                    trace_id=e.trace_id, http_status=e.http_status, raw=e.raw)
+            raise
         file_id = (resp.get("file") or {}).get("file_id") if isinstance(resp, dict) else None
         if not file_id:
             raise MinimaxError(0, "上传成功但未返回 file_id: %s" % str(resp)[:200])
@@ -502,21 +529,54 @@ class MinimaxClient:
 
     # ---- 语音 ----
 
+    @staticmethod
+    def _is_param_error(e):
+        """判断错误是否属于「请求体结构/模型名不被接受」——只有这类才值得换格式重试。
+        鉴权、余额、限流、风控、实名类错误直接抛出，避免无谓重试与重复计费。"""
+        if e.is_auth:
+            return False
+        if e.status_code in (1001, 1002, 1008, 1026, 1027, 2038):
+            return False
+        msg = (e.status_msg or "").lower()
+        if "invalid" in msg or "unknown model" in msg or "empty field" in msg:
+            return True
+        return e.status_code in (2013, 400, 0)
+
     def tts(self, text, voice_id="female-shaonv", model=TTS_DEFAULT_MODEL, speed=1.0,
             vol=1.0, pitch=0, emotion=None, sample_rate=32000, bitrate=128000,
             channel=1, fmt="mp3", language_boost=None):
-        """POST /v1/t2a_v2 -> 音频 bytes（响应 data.audio 为 hex）。"""
+        """POST /v1/t2a_v2 -> 音频 bytes（响应 data.audio 为 hex）。
+
+        2026-12-31 真机实测：订阅/TokenPlan key 的网关只认**嵌套**结构
+        （voice_setting + audio_setting），平铺字段（顶层 voice_id/speed/vol/...）会报
+        `2013 invalid params, empty field`。故默认发嵌套；仅当报参数类错误时回退平铺
+        （兼容旧网关 / 按量 key），鉴权与计费类错误不重试。
+        """
         if not (text or "").strip():
             raise MinimaxError(0, "text 不能为空")
-        payload = {"model": model, "text": text, "voice_id": voice_id,
-                   "speed": float(speed), "vol": float(vol), "pitch": int(pitch),
-                   "sample_rate": int(sample_rate), "bitrate": int(bitrate),
-                   "channel": int(channel), "format": fmt}
+        voice_setting = {"voice_id": voice_id, "speed": float(speed),
+                         "vol": float(vol), "pitch": int(pitch)}
         if emotion:
-            payload["emotion"] = emotion
+            voice_setting["emotion"] = emotion
+        audio_setting = {"sample_rate": int(sample_rate), "bitrate": int(bitrate),
+                         "format": fmt, "channel": int(channel)}
+        nested = {"model": model, "text": text,
+                  "voice_setting": voice_setting, "audio_setting": audio_setting}
+        flat = {"model": model, "text": text, "voice_id": voice_id,
+                "speed": float(speed), "vol": float(vol), "pitch": int(pitch),
+                "sample_rate": int(sample_rate), "bitrate": int(bitrate),
+                "channel": int(channel), "format": fmt}
+        if emotion:
+            flat["emotion"] = emotion
         if language_boost:
-            payload["language_boost"] = language_boost
-        resp = self.post("/v1/t2a_v2", json_body=payload)
+            nested["language_boost"] = language_boost
+            flat["language_boost"] = language_boost
+        try:
+            resp = self.post("/v1/t2a_v2", json_body=nested)
+        except MinimaxError as e:
+            if not self._is_param_error(e):
+                raise
+            resp = self.post("/v1/t2a_v2", json_body=flat)  # 旧网关回退
         hexaudio = ((resp.get("data") or {}).get("audio")) if isinstance(resp, dict) else None
         if not hexaudio:
             raise MinimaxError(0, "TTS 响应缺少 data.audio: %s" % str(resp)[:200])
@@ -524,21 +584,34 @@ class MinimaxClient:
 
     def stt(self, file_path, model=STT_DEFAULT_MODEL, response_format="json",
             timestamp_level=None, language=None):
-        """POST /v1/speech_to_text（multipart）。srt/vtt 返回文本文档；json 返回 dict。"""
+        """POST /v1/speech_to_text（multipart）。srt/vtt 返回文本文档；json 返回 dict。
+
+        模型名各账号开放范围不同（订阅 key 只认 asr-1.0），报 invalid/unknown model 时
+        按 STT_FALLBACK_MODELS 依次回退。
+        """
         path = os.path.expanduser(str(file_path))
         if not os.path.isfile(path):
             raise MinimaxError(0, "音频文件不存在: %s" % path)
         mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
         with open(path, "rb") as f:
             fbytes = f.read()
-        data = {"model": model, "response_format": response_format}
-        if timestamp_level:
-            data["timestamp_level"] = timestamp_level
-        headers = {"language": language} if language else None
-        resp = self.post("/v1/speech_to_text", data=data,
-                         files={"file": (os.path.basename(path), fbytes, mime)},
-                         headers=headers)
-        return resp
+        candidates = [model] + [m for m in STT_FALLBACK_MODELS if m != model]
+        last = None
+        for name in candidates:
+            data = {"model": name, "response_format": response_format}
+            if timestamp_level:
+                data["timestamp_level"] = timestamp_level
+            headers = {"language": language} if language else None
+            try:
+                return self.post("/v1/speech_to_text", data=data,
+                                 files={"file": (os.path.basename(path), fbytes, mime)},
+                                 headers=headers)
+            except MinimaxError as e:
+                last = e
+                msg = (e.status_msg or "").lower()
+                if not ("model" in msg and ("invalid" in msg or "unknown" in msg)):
+                    raise
+        raise last
 
     def voices(self, voice_type="all"):
         resp = self.post("/v1/get_voice", json_body={"voice_type": voice_type})

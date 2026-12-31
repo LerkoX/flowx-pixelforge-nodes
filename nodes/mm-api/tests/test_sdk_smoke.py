@@ -152,7 +152,105 @@ def test_error_hint():
     def fake_urlopen(req, timeout=None):
         return FakeResp({"base_resp": {"status_code": 2013, "status_msg": "not supported"}}, status=400)
     with mock.patch("urllib.request.urlopen", fake_urlopen):
-        expect_err(lambda: cli.video_generate_v2("p"), "Pay-as-you-go")
+        expect_err(lambda: cli.video_generate_v2("p"), "参数不合法")
+
+
+def test_tts_nested_payload():
+    """TTS 默认发嵌套 voice_setting/audio_setting（订阅 key 网关只认这种结构）。"""
+    cli = client()
+    seen = {}
+
+    def fake_urlopen(req, timeout=None):
+        seen["body"] = json.loads(req.data.decode("utf-8"))
+        return FakeResp({"data": {"audio": "494433"}})
+
+    with mock.patch("urllib.request.urlopen", fake_urlopen):
+        data = cli.tts("你好", voice_id="female-shaonv", emotion="happy",
+                       language_boost="zh")
+    assert data == bytes.fromhex("494433")
+    b = seen["body"]
+    assert b["voice_setting"]["voice_id"] == "female-shaonv"
+    assert b["voice_setting"]["emotion"] == "happy"
+    assert b["audio_setting"]["format"] == "mp3"
+    assert b["audio_setting"]["sample_rate"] == 32000
+    assert b["language_boost"] == "zh"
+    assert "voice_id" not in b, "嵌套结构顶层不应再带平铺字段"
+
+
+def test_tts_flat_fallback():
+    """嵌套被拒（参数类错误）时回退平铺；只发两次请求。"""
+    cli = client()
+    calls = []
+
+    def fake_urlopen(req, timeout=None):
+        body = json.loads(req.data.decode("utf-8"))
+        calls.append(body)
+        if "voice_setting" in body:
+            return FakeResp({"base_resp": {"status_code": 2013,
+                                           "status_msg": "invalid params, empty field"}},
+                            status=400)
+        return FakeResp({"data": {"audio": "494433"}})
+
+    with mock.patch("urllib.request.urlopen", fake_urlopen):
+        data = cli.tts("hi")
+    assert len(calls) == 2, calls
+    assert "voice_setting" in calls[0] and "voice_id" in calls[1]
+    assert data == bytes.fromhex("494433")
+
+
+def test_tts_no_retry_on_auth():
+    """鉴权/计费类错误不回退重试（避免重复请求）。"""
+    cli = client()
+    calls = []
+
+    def fake_urlopen(req, timeout=None):
+        calls.append(1)
+        return FakeResp({"base_resp": {"status_code": 1004, "status_msg": "auth fail"}},
+                        status=401)
+
+    with mock.patch("urllib.request.urlopen", fake_urlopen):
+        expect_err(lambda: cli.tts("hi"), "鉴权")
+    assert len(calls) == 1, calls
+
+
+def test_stt_model_fallback():
+    """STT 默认 asr-1.0；报 invalid model 时按候选列表回退。"""
+    cli = client()
+    with tempfile.TemporaryDirectory() as td:
+        p = os.path.join(td, "a.mp3")
+        open(p, "wb").write(b"0")
+        seen = []
+
+        def fake_urlopen(req, timeout=None):
+            body = req.data.decode("utf-8", "replace")
+            seen.append(body)
+            if "asr-1.0" in body:
+                return FakeResp({"error": {"type": "bad_request_error",
+                                           "message": 'invalid params, invalid model "asr-1.0", '
+                                                      'must be one of speech-02-stt'}},
+                                status=400)
+            return FakeResp({"text": "ok"})
+
+        with mock.patch("urllib.request.urlopen", fake_urlopen):
+            r = cli.stt(p)
+    assert r["text"] == "ok"
+    assert len(seen) == 2, seen
+
+
+def test_upload_purpose_hint():
+    """purpose 被拒时给出可选值提示（不自动换 purpose）。"""
+    cli = client()
+    with tempfile.TemporaryDirectory() as td:
+        p = os.path.join(td, "a.png")
+        open(p, "wb").write(b"0")
+
+        def fake_urlopen(req, timeout=None):
+            return FakeResp({"base_resp": {"status_code": 2013,
+                                           "status_msg": "invalid params, invalid file purpose"}},
+                            status=400)
+
+        with mock.patch("urllib.request.urlopen", fake_urlopen):
+            expect_err(lambda: cli.file_upload(p), "retrieval")
 
 
 if __name__ == "__main__":

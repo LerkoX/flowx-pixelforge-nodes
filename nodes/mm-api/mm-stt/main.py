@@ -16,7 +16,7 @@ def main():
     ts_level = (param("timestamp_level", "") or "").strip()
     language = (param("language", "") or "").strip()
     try:
-        resp = cli.stt(param("audio_file", ""), model=param("model", "speech-02-stt"),
+        resp = cli.stt(param("audio_file", ""), model=param("model", "asr-1.0"),
                        response_format=fmt, timestamp_level=ts_level or None,
                        language=language or None)
     except MinimaxError as e:

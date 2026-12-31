@@ -49,9 +49,9 @@
     {
       "name": "model",
       "type": "string",
-      "description": "STT 模型（默认 speech-02-stt）",
+      "description": "STT 模型：asr-1.0（默认，订阅 key 只开放这个）/ speech-02-stt（旧按量 key）。报 invalid model 时 SDK 会自动按候选列表回退",
       "required": false,
-      "default": "speech-02-stt"
+      "default": "asr-1.0"
     },
     {
       "name": "region",

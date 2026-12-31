@@ -1,0 +1,30 @@
+"""magi2-stop：停止 MAGI-2 sidecar 进程并清理状态。"""
+import json
+
+from flowx_client import emit, ensure_plugin, param, submit_job, token, wait_job
+
+
+def main():
+    url = param("service_url").rstrip("/")
+    tok = token()
+    ensure_plugin(url, "magi2.stop", tok=tok)
+    inputs = {}
+    port = param("port", 0, int)
+    if port:
+        inputs["port"] = port
+    jid = submit_job(url, {"name": "magi2.stop", "inputs": inputs}, tok)
+    result = wait_job(url, jid, tok,
+                      timeout=param("job_timeout", 300, int),
+                      poll=param("poll_interval", 5, int))
+    stopped = result["outputs"]["stopped"].get("value") or ""
+    info = {}
+    try:
+        info = json.loads(stopped)
+    except ValueError:
+        pass
+    print(f"[magi2-stop] {info}", flush=True)
+    emit(stopped=stopped)
+
+
+if __name__ == "__main__":
+    main()

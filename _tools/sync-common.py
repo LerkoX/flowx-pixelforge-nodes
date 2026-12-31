@@ -221,6 +221,8 @@ OP_FAMILIES = {
     # 管理 + 生成 + 编辑 + RefMod + 超分 + 显存释放，六节点共享同族文件
     "tela.py": ["tela-load", "tela-gen", "tela-free", "tela-refmod",
                 "tela-upscale", "tela-edit", "tela-stop"],
+    # MAGI-2 音视频模型族（sidecar + 外部引擎账本）：load / gen / free / stop
+    "magi2.py": ["magi2-load", "magi2-gen", "magi2-free", "magi2-stop"],
 }
 
 

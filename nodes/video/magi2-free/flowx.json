@@ -1,0 +1,83 @@
+{
+  "name": "magi2-free",
+  "version": "1.0.0",
+  "displayName": "MAGI-2 显存释放",
+  "description": "MAGI-2 sidecar POST /free：gc + empty_cache 回收显存/内存（保留进程，下次 gen 自动重载）。port=0 释放全部已知实例",
+  "category": "video",
+  "language": "python",
+  "inputs": [],
+  "outputs": [
+    {
+      "name": "freed",
+      "type": "string",
+      "description": "/free 响应 JSON（ok/vram_free_mb/vram_total_mb）"
+    }
+  ],
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": true,
+      "description": "推理服务地址"
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "description": "Studio 宿主机侧可达地址（留空同 service_url）"
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "description": "推理服务访问令牌"
+    },
+    {
+      "name": "port",
+      "type": "integer",
+      "default": 0,
+      "description": "要释放的 sidecar 端口；0=全部已知实例"
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "default": 300,
+      "description": "job 超时秒数"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "default": 5,
+      "description": "轮询间隔秒数"
+    }
+  ],
+  "executor": {
+    "supportedTypes": [
+      "local",
+      "docker"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "server_op.py"
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": 260,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.4",
+  "timeout": 4800,
+  "author": "flowx-team",
+  "icon": "🧹",
+  "tags": [
+    "video",
+    "inference",
+    "magi2"
+  ]
+}

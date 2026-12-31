@@ -1,0 +1,270 @@
+{
+  "name": "magi2-gen",
+  "version": "1.0.0",
+  "displayName": "MAGI-2 生成（T2V / I2V / R2V）",
+  "description": "MAGI-2 音视频生成：T2V（只给 prompt）/ I2V（给 image 首帧图）/ R2V（reference_images 逗号多图 + reference_video + reference_audio，prompt 用 ref_1/ref_2... 引用）。输出带 44.1kHz 立体声 AAC 音轨 mp4，352p/540p/720p，12.5/25fps，默认 16 步无 CFG。支持取消（立即 DELETE sidecar job）",
+  "category": "video",
+  "language": "python",
+  "inputs": [],
+  "outputs": [
+    {
+      "name": "video",
+      "type": "VIDEO",
+      "description": "生成视频（带 44.1kHz 立体声 AAC 音轨的 mp4）"
+    },
+    {
+      "name": "frames",
+      "type": "int",
+      "description": "帧数"
+    },
+    {
+      "name": "width",
+      "type": "int",
+      "description": "帧宽"
+    },
+    {
+      "name": "height",
+      "type": "int",
+      "description": "帧高"
+    },
+    {
+      "name": "seed",
+      "type": "int",
+      "description": "实际种子"
+    },
+    {
+      "name": "wall_s",
+      "type": "float",
+      "description": "sidecar 端耗时（秒）"
+    }
+  ],
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": true,
+      "description": "推理服务地址"
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "description": "Studio 宿主机侧可达地址（留空同 service_url）"
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "description": "推理服务访问令牌"
+    },
+    {
+      "name": "prompt",
+      "type": "string",
+      "required": true,
+      "description": "提示词（R2V 里按顺序 ref_1/ref_2... 引用参考媒体）"
+    },
+    {
+      "name": "image",
+      "type": "string",
+      "required": false,
+      "description": "I2V 首帧图对象 ID（如 LoadImage.image）；与 references 叠加时仍作为首帧"
+    },
+    {
+      "name": "reference_images",
+      "type": "string",
+      "required": false,
+      "description": "R2V 参考图对象 ID（逗号分隔多个 IMAGE 对象 id）"
+    },
+    {
+      "name": "reference_video",
+      "type": "string",
+      "required": false,
+      "description": "R2V 参考视频对象 ID（VIDEO 对象，单个）"
+    },
+    {
+      "name": "reference_audio",
+      "type": "string",
+      "required": false,
+      "description": "R2V 参考音频对象 ID（AUDIO 对象，单个）；与 reference_video 同给时并入同一参考组"
+    },
+    {
+      "name": "resolution",
+      "type": "string",
+      "default": "352p",
+      "description": "分辨率档 352p/540p/720p（width/height=0 时生效）"
+    },
+    {
+      "name": "aspect_ratio",
+      "type": "string",
+      "default": "16:9",
+      "description": "宽高比 16:9/9:16/4:3/3:4/1:1/21:9"
+    },
+    {
+      "name": "width",
+      "type": "integer",
+      "default": 0,
+      "description": "显式宽（0=按 resolution/aspect_ratio 预设）"
+    },
+    {
+      "name": "height",
+      "type": "integer",
+      "default": 0,
+      "description": "显式高（0=预设）"
+    },
+    {
+      "name": "fps",
+      "type": "float",
+      "default": 12.5,
+      "description": "帧率 12.5 或 25"
+    },
+    {
+      "name": "seconds",
+      "type": "float",
+      "default": 5.0,
+      "description": "时长（秒）"
+    },
+    {
+      "name": "steps",
+      "type": "integer",
+      "default": 16,
+      "description": "去噪步数（16 全量；社区 DMD2 LoRA 可 4~6）"
+    },
+    {
+      "name": "seed",
+      "type": "integer",
+      "default": -1,
+      "description": "种子（-1 随机）"
+    },
+    {
+      "name": "top_k",
+      "type": "integer",
+      "default": 8,
+      "description": "MoE top-k"
+    },
+    {
+      "name": "cache_mode",
+      "type": "string",
+      "default": "Off (Exact)",
+      "description": "步间缓存 Off (Exact)/Fast (1.5x)/Turbo (1.9x)"
+    },
+    {
+      "name": "sampler",
+      "type": "string",
+      "default": "euler",
+      "description": "采样器 euler"
+    },
+    {
+      "name": "scheduler",
+      "type": "string",
+      "default": "magi2_shifted",
+      "description": "调度器 magi2_shifted"
+    },
+    {
+      "name": "video_shift",
+      "type": "float",
+      "default": 7.0,
+      "description": "视频 shift"
+    },
+    {
+      "name": "audio_shift",
+      "type": "float",
+      "default": 3.0,
+      "description": "音频 shift"
+    },
+    {
+      "name": "vram_preset",
+      "type": "string",
+      "default": "Auto (Detect GPU)",
+      "description": "显存预设 Auto (Detect GPU)/8-12 GB (Ultra Low VRAM)/16 GB (Low VRAM)/24 GB (Balanced)/32 GB (Fast)/Manual"
+    },
+    {
+      "name": "vram_cache_gb",
+      "type": "float",
+      "default": 0.0,
+      "description": "vram_cache_gb（Manual 时生效）"
+    },
+    {
+      "name": "ram_cache_gb",
+      "type": "float",
+      "default": 0.0,
+      "description": "ram_cache_gb（0=自动用大部分空闲 RAM）"
+    },
+    {
+      "name": "experts_per_batch",
+      "type": "integer",
+      "default": 64,
+      "description": "experts_per_batch"
+    },
+    {
+      "name": "token_chunk",
+      "type": "integer",
+      "default": 1024,
+      "description": "token_chunk"
+    },
+    {
+      "name": "tile_size",
+      "type": "integer",
+      "default": -1,
+      "description": "VAE 解码分块（-1=自动，256/512 手动）"
+    },
+    {
+      "name": "attention_backend",
+      "type": "string",
+      "default": "Default",
+      "description": "注意力后端 Default/Flash H8/SageAttention/...（默认最稳）"
+    },
+    {
+      "name": "port",
+      "type": "integer",
+      "default": 0,
+      "description": "sidecar 端口（0=state last_port）"
+    },
+    {
+      "name": "render_timeout",
+      "type": "integer",
+      "default": 3600,
+      "description": "单次生成超时秒数"
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "default": 4200,
+      "description": "job 超时秒数"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "default": 5,
+      "description": "轮询间隔秒数"
+    }
+  ],
+  "executor": {
+    "supportedTypes": [
+      "local",
+      "docker"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "server_op.py"
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": 260,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.4",
+  "timeout": 4800,
+  "author": "flowx-team",
+  "icon": "🎬",
+  "tags": [
+    "video",
+    "inference",
+    "magi2"
+  ]
+}

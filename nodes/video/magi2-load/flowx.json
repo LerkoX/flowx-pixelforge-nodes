@@ -1,0 +1,131 @@
+{
+  "name": "magi2-load",
+  "version": "1.0.0",
+  "displayName": "MAGI-2 加载（sidecar）",
+  "description": "启动/复用 MAGI-2 sidecar（独立 venv 跑 alisson-anjos/MAGI-2-ComfyUI backend）。幂等：pid+health ready+指纹一致则复用；登记服务端外部引擎账本（/health 可见、torch 族可自动 /free）。默认资产 /opt/magi2/models（共享盘软链）：qtip_2bit_sharded + qwen3.5_27b_w4a8 + turbo_vae/ear_vae/Wan2.2_VAE",
+  "category": "video",
+  "language": "python",
+  "inputs": [],
+  "outputs": [
+    {
+      "name": "server",
+      "type": "string",
+      "description": "sidecar 状态 JSON 串（port/gpu/version/vram/model/pid/reused）"
+    }
+  ],
+  "parameters": [
+    {
+      "name": "service_url",
+      "type": "string",
+      "required": true,
+      "description": "推理服务地址"
+    },
+    {
+      "name": "service_url_host",
+      "type": "string",
+      "required": false,
+      "description": "Studio 宿主机侧可达地址（留空同 service_url）"
+    },
+    {
+      "name": "service_token",
+      "type": "string",
+      "required": false,
+      "description": "推理服务访问令牌"
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "default": "qtip_2bit_sharded",
+      "description": "扩散模型：models/diffusion_models/ 下名或绝对路径（默认 QTIP 2-bit 分片目录）"
+    },
+    {
+      "name": "text_encoder",
+      "type": "string",
+      "default": "qwen3.5_27b_w4a8_int.safetensors",
+      "description": "文本编码器 W4A8 文件（models/text_encoders/）"
+    },
+    {
+      "name": "video_decoder",
+      "type": "string",
+      "default": "turbo_vae",
+      "description": "视频解码器目录（models/vae/turbo_vae）"
+    },
+    {
+      "name": "audio_decoder",
+      "type": "string",
+      "default": "ear_vae",
+      "description": "音频解码器目录（models/vae/ear_vae）"
+    },
+    {
+      "name": "vae",
+      "type": "string",
+      "default": "Wan2.2_VAE.pth",
+      "description": "Wan2.2 VAE（I2V 首帧/R2V 参考编码用，models/vae/）"
+    },
+    {
+      "name": "tokenizer",
+      "type": "string",
+      "default": "Qwen3.5-27B",
+      "description": "Qwen3.5-27B tokenizer/config 目录（models/text_encoders/）"
+    },
+    {
+      "name": "models_dir",
+      "type": "string",
+      "default": "",
+      "description": "模型根目录（留空用 /opt/magi2/models）"
+    },
+    {
+      "name": "port",
+      "type": "integer",
+      "default": 8766,
+      "description": "sidecar 监听端口（127.0.0.1）"
+    },
+    {
+      "name": "load_timeout",
+      "type": "integer",
+      "default": 300,
+      "description": "等待 /health ready 的秒数"
+    },
+    {
+      "name": "job_timeout",
+      "type": "integer",
+      "default": 600,
+      "description": "job 超时秒数"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "default": 5,
+      "description": "轮询间隔秒数"
+    }
+  ],
+  "executor": {
+    "supportedTypes": [
+      "local",
+      "docker"
+    ],
+    "preferredType": "local",
+    "bundled": true
+  },
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "server_op.py"
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": 260,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "image": "lerkobba/flowx-pixelforge-nodes:v1.20.4",
+  "timeout": 4800,
+  "author": "flowx-team",
+  "icon": "🧠",
+  "tags": [
+    "video",
+    "inference",
+    "magi2"
+  ]
+}

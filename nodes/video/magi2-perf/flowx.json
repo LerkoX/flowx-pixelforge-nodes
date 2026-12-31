@@ -1,0 +1,114 @@
+{
+  "name": "magi2-perf",
+  "displayName": "MAGI-2 显存/性能",
+  "description": "MAGI-2 显存/性能参数编排（纯本地）：vram_preset/vram_cache_gb/ram_cache_gb/experts_per_batch/token_chunk/tile_size；输出绑到 magi2-gen",
+  "version": "1.0.0",
+  "author": "flowx-team",
+  "tags": [
+    "video",
+    "magi2",
+    "config"
+  ],
+  "category": "video",
+  "icon": "💾",
+  "language": "python",
+  "entry": "main.py",
+  "parameters": [
+    {
+      "name": "vram_preset",
+      "type": "string",
+      "required": false,
+      "default": "Auto (Detect GPU)",
+      "description": "显存预设：Auto (Detect GPU) / 8-12 GB (Ultra Low VRAM) / 16 GB (Low VRAM) / 24 GB (Balanced) / 32 GB (Fast) / Manual"
+    },
+    {
+      "name": "vram_cache_gb",
+      "type": "float",
+      "required": false,
+      "default": 0.0,
+      "description": "vram_cache_gb（仅 Manual 生效）"
+    },
+    {
+      "name": "ram_cache_gb",
+      "type": "float",
+      "required": false,
+      "default": 0.0,
+      "description": "ram_cache_gb（0=自动用空闲 RAM）"
+    },
+    {
+      "name": "experts_per_batch",
+      "type": "integer",
+      "required": false,
+      "default": 64,
+      "description": "experts_per_batch"
+    },
+    {
+      "name": "token_chunk",
+      "type": "integer",
+      "required": false,
+      "default": 1024,
+      "description": "token_chunk"
+    },
+    {
+      "name": "tile_size",
+      "type": "integer",
+      "required": false,
+      "default": -1,
+      "description": "VAE 解码分块 tile_size（-1=自动）"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "vram_preset",
+      "type": "string",
+      "description": "显存预设"
+    },
+    {
+      "name": "vram_cache_gb",
+      "type": "float",
+      "description": "vram_cache_gb"
+    },
+    {
+      "name": "ram_cache_gb",
+      "type": "float",
+      "description": "ram_cache_gb"
+    },
+    {
+      "name": "experts_per_batch",
+      "type": "integer",
+      "description": "experts_per_batch"
+    },
+    {
+      "name": "token_chunk",
+      "type": "integer",
+      "description": "token_chunk"
+    },
+    {
+      "name": "tile_size",
+      "type": "integer",
+      "description": "tile_size"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "性能摘要"
+    }
+  ],
+  "files": [
+    "flowx_client.py"
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

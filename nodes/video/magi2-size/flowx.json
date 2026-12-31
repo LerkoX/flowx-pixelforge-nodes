@@ -1,0 +1,119 @@
+{
+  "name": "magi2-size",
+  "displayName": "MAGI-2 视频规格",
+  "description": "MAGI-2 尺寸/帧率/时长编排（纯本地）：按 resolution+aspect_ratio 预设或显式 width/height（16 的倍数）计算最终像素与预计帧数（1+4k，25fps 补 1 帧尾帧），输出 width/height/fps/seconds 绑到 magi2-gen",
+  "version": "1.0.0",
+  "author": "flowx-team",
+  "tags": [
+    "video",
+    "magi2",
+    "config"
+  ],
+  "category": "video",
+  "icon": "📐",
+  "language": "python",
+  "entry": "main.py",
+  "parameters": [
+    {
+      "name": "resolution",
+      "type": "string",
+      "required": false,
+      "default": "540p",
+      "description": "分辨率档：352p / 540p / 720p（width/height=0 时生效）"
+    },
+    {
+      "name": "aspect_ratio",
+      "type": "string",
+      "required": false,
+      "default": "16:9",
+      "description": "宽高比：16:9 / 9:16 / 4:3 / 3:4 / 1:1 / 21:9"
+    },
+    {
+      "name": "width",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "显式宽（0=按预设）；需为 16 的倍数"
+    },
+    {
+      "name": "height",
+      "type": "integer",
+      "required": false,
+      "default": 0,
+      "description": "显式高（0=按预设）；需为 16 的倍数"
+    },
+    {
+      "name": "fps",
+      "type": "float",
+      "required": false,
+      "default": 12.5,
+      "description": "帧率：12.5 或 25"
+    },
+    {
+      "name": "seconds",
+      "type": "float",
+      "required": false,
+      "default": 5.0,
+      "description": "时长（秒，>0）"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "width",
+      "type": "integer",
+      "description": "最终宽（16 的倍数）"
+    },
+    {
+      "name": "height",
+      "type": "integer",
+      "description": "最终高（16 的倍数）"
+    },
+    {
+      "name": "fps",
+      "type": "float",
+      "description": "帧率 12.5/25"
+    },
+    {
+      "name": "seconds",
+      "type": "float",
+      "description": "时长（秒）"
+    },
+    {
+      "name": "resolution",
+      "type": "string",
+      "description": "分辨率档回显"
+    },
+    {
+      "name": "aspect_ratio",
+      "type": "string",
+      "description": "画幅回显"
+    },
+    {
+      "name": "frames_est",
+      "type": "integer",
+      "description": "预计输出帧数（1+4k，25fps 尾帧）"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "规格摘要（如 896×512 · 12.5fps · 5.0s · 63帧）"
+    }
+  ],
+  "files": [
+    "flowx_client.py"
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

@@ -1,0 +1,150 @@
+{
+  "name": "magi2-sampling",
+  "displayName": "MAGI-2 采样参数",
+  "description": "MAGI-2 采样参数编排（纯本地）：steps/seed/cache_mode/sampler/scheduler/video_shift/audio_shift/top_k/attention_backend；⚠ 步数 <4 画面必糊（全量 16 步，DMD2 LoRA 可 4~6 步），输出绑到 magi2-gen",
+  "version": "1.0.0",
+  "author": "flowx-team",
+  "tags": [
+    "video",
+    "magi2",
+    "config"
+  ],
+  "category": "video",
+  "icon": "🎛️",
+  "language": "python",
+  "entry": "main.py",
+  "parameters": [
+    {
+      "name": "steps",
+      "type": "integer",
+      "required": false,
+      "default": 16,
+      "description": "去噪步数（全量 16；DMD2 4~6；1~2 步仅供冒烟，画面必糊）"
+    },
+    {
+      "name": "seed",
+      "type": "integer",
+      "required": false,
+      "default": -1,
+      "description": "随机种子（-1=随机）"
+    },
+    {
+      "name": "cache_mode",
+      "type": "string",
+      "required": false,
+      "default": "Off (Exact)",
+      "description": "步间缓存：Off (Exact) / Fast (1.5x) / Turbo (1.9x)"
+    },
+    {
+      "name": "sampler",
+      "type": "string",
+      "required": false,
+      "default": "euler",
+      "description": "采样器（默认 euler）"
+    },
+    {
+      "name": "scheduler",
+      "type": "string",
+      "required": false,
+      "default": "magi2_shifted",
+      "description": "调度器（默认 magi2_shifted）"
+    },
+    {
+      "name": "video_shift",
+      "type": "float",
+      "required": false,
+      "default": 7.0,
+      "description": "视频 shift（默认 7.0）"
+    },
+    {
+      "name": "audio_shift",
+      "type": "float",
+      "required": false,
+      "default": 3.0,
+      "description": "音频 shift（默认 3.0）"
+    },
+    {
+      "name": "top_k",
+      "type": "integer",
+      "required": false,
+      "default": 8,
+      "description": "MoE top_k（默认 8）"
+    },
+    {
+      "name": "attention_backend",
+      "type": "string",
+      "required": false,
+      "default": "Default",
+      "description": "注意力后端（默认 Default）"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "steps",
+      "type": "integer",
+      "description": "步数"
+    },
+    {
+      "name": "seed",
+      "type": "integer",
+      "description": "种子（-1=随机）"
+    },
+    {
+      "name": "cache_mode",
+      "type": "string",
+      "description": "步间缓存"
+    },
+    {
+      "name": "sampler",
+      "type": "string",
+      "description": "采样器"
+    },
+    {
+      "name": "scheduler",
+      "type": "string",
+      "description": "调度器"
+    },
+    {
+      "name": "video_shift",
+      "type": "float",
+      "description": "视频 shift"
+    },
+    {
+      "name": "audio_shift",
+      "type": "float",
+      "description": "音频 shift"
+    },
+    {
+      "name": "top_k",
+      "type": "integer",
+      "description": "MoE top_k"
+    },
+    {
+      "name": "attention_backend",
+      "type": "string",
+      "description": "注意力后端"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "采样摘要"
+    }
+  ],
+  "files": [
+    "flowx_client.py"
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

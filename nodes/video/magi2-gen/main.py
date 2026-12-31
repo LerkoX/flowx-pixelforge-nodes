@@ -20,8 +20,6 @@ def main():
 
     inputs = {
         "prompt": param("prompt", ""),
-        "resolution": param("resolution", "352p"),
-        "aspect_ratio": param("aspect_ratio", "16:9"),
         "width": param("width", 0, int),
         "height": param("height", 0, int),
         "fps": param("fps", 12.5, float),
@@ -54,7 +52,7 @@ def main():
         v = _opt(key)
         if v is not None:
             inputs[key] = str(v)
-    print(f"[magi2-gen] {inputs['resolution']} {inputs['width']}x{inputs['height']} "
+    print(f"[magi2-gen] {inputs['width']}x{inputs['height']} "
           f"{inputs['fps']}fps {inputs['seconds']}s steps={inputs['steps']} "
           f"seed={inputs['seed']} image={'Y' if 'image' in inputs else 'N'} "
           f"ref_imgs={'Y' if 'reference_images' in inputs else 'N'} "

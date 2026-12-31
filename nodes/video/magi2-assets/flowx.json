@@ -1,0 +1,126 @@
+{
+  "name": "magi2-assets",
+  "displayName": "MAGI-2 模型资产",
+  "description": "MAGI-2 模型资产编排（纯本地）：配置模型根目录与各权重文件名/路径，输出绑到 magi2-load 的 model/text_encoder/video_decoder/audio_decoder/vae/tokenizer/models_dir 参数",
+  "version": "1.0.0",
+  "author": "flowx-team",
+  "tags": [
+    "video",
+    "magi2",
+    "config"
+  ],
+  "category": "video",
+  "icon": "📦",
+  "language": "python",
+  "entry": "main.py",
+  "parameters": [
+    {
+      "name": "models_dir",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "模型根目录（留空=/opt/magi2/models）"
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "required": false,
+      "default": "qtip_2bit_sharded",
+      "description": "扩散模型（diffusion_models/ 下名或绝对路径）"
+    },
+    {
+      "name": "text_encoder",
+      "type": "string",
+      "required": false,
+      "default": "qwen3.5_27b_w4a8_int.safetensors",
+      "description": "文本编码器 W4A8 文件（text_encoders/）"
+    },
+    {
+      "name": "video_decoder",
+      "type": "string",
+      "required": false,
+      "default": "turbo_vae",
+      "description": "视频解码器目录（vae/turbo_vae）"
+    },
+    {
+      "name": "audio_decoder",
+      "type": "string",
+      "required": false,
+      "default": "ear_vae",
+      "description": "音频解码器目录（vae/ear_vae）"
+    },
+    {
+      "name": "vae",
+      "type": "string",
+      "required": false,
+      "default": "Wan2.2_VAE.pth",
+      "description": "Wan2.2 VAE（I2V/R2V，vae/）"
+    },
+    {
+      "name": "tokenizer",
+      "type": "string",
+      "required": false,
+      "default": "Qwen3.5-27B",
+      "description": "Qwen3.5-27B tokenizer/config 目录（text_encoders/）"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "models_dir",
+      "type": "string",
+      "description": "模型根目录"
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "description": "扩散模型"
+    },
+    {
+      "name": "text_encoder",
+      "type": "string",
+      "description": "文本编码器"
+    },
+    {
+      "name": "video_decoder",
+      "type": "string",
+      "description": "视频解码器"
+    },
+    {
+      "name": "audio_decoder",
+      "type": "string",
+      "description": "音频解码器"
+    },
+    {
+      "name": "vae",
+      "type": "string",
+      "description": "Wan2.2 VAE"
+    },
+    {
+      "name": "tokenizer",
+      "type": "string",
+      "description": "tokenizer 目录"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "资产配置摘要"
+    }
+  ],
+  "files": [
+    "flowx_client.py"
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

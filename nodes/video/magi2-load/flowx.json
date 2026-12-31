@@ -35,44 +35,37 @@
     {
       "name": "model",
       "type": "string",
-      "default": "qtip_2bit_sharded",
-      "description": "扩散模型：models/diffusion_models/ 下名或绝对路径（默认 QTIP 2-bit 分片目录）"
+      "description": "模型资产（接 Magi2Assets 对应输出；留空用 /opt/magi2/models 默认）"
     },
     {
       "name": "text_encoder",
       "type": "string",
-      "default": "qwen3.5_27b_w4a8_int.safetensors",
-      "description": "文本编码器 W4A8 文件（models/text_encoders/）"
+      "description": "模型资产（接 Magi2Assets 对应输出；留空用 /opt/magi2/models 默认）"
     },
     {
       "name": "video_decoder",
       "type": "string",
-      "default": "turbo_vae",
-      "description": "视频解码器目录（models/vae/turbo_vae）"
+      "description": "模型资产（接 Magi2Assets 对应输出；留空用 /opt/magi2/models 默认）"
     },
     {
       "name": "audio_decoder",
       "type": "string",
-      "default": "ear_vae",
-      "description": "音频解码器目录（models/vae/ear_vae）"
+      "description": "模型资产（接 Magi2Assets 对应输出；留空用 /opt/magi2/models 默认）"
     },
     {
       "name": "vae",
       "type": "string",
-      "default": "Wan2.2_VAE.pth",
-      "description": "Wan2.2 VAE（I2V 首帧/R2V 参考编码用，models/vae/）"
+      "description": "模型资产（接 Magi2Assets 对应输出；留空用 /opt/magi2/models 默认）"
     },
     {
       "name": "tokenizer",
       "type": "string",
-      "default": "Qwen3.5-27B",
-      "description": "Qwen3.5-27B tokenizer/config 目录（models/text_encoders/）"
+      "description": "模型资产（接 Magi2Assets 对应输出；留空用 /opt/magi2/models 默认）"
     },
     {
       "name": "models_dir",
       "type": "string",
-      "default": "",
-      "description": "模型根目录（留空用 /opt/magi2/models）"
+      "description": "模型资产（接 Magi2Assets 对应输出；留空用 /opt/magi2/models 默认）"
     },
     {
       "name": "port",
@@ -114,7 +107,7 @@
   ],
   "ui": {
     "entry": "ui/node-widget.js",
-    "width": 340,
+    "width": 300,
     "height": -1,
     "collapsed": false,
     "apiVersion": 1

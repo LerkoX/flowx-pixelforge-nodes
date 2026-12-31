@@ -1,0 +1,66 @@
+{
+  "name": "magi2-prompt",
+  "displayName": "MAGI-2 提示词",
+  "description": "MAGI-2 提示词节点（纯本地编排）：主提示词 prompt + 可选声音/配乐描述 sound（追加为 Sound 段）；自动整理空白、提示 R2V 参考标签写法（ref_1/figure_1、@Image1/@Video1/@Audio1 会被后端规范化），输出 prompt 绑到 magi2-gen.prompt",
+  "version": "1.0.0",
+  "author": "flowx-team",
+  "tags": [
+    "video",
+    "magi2",
+    "config"
+  ],
+  "category": "video",
+  "icon": "✍️",
+  "language": "python",
+  "entry": "main.py",
+  "parameters": [
+    {
+      "name": "prompt",
+      "type": "string",
+      "required": true,
+      "default": "",
+      "description": "主提示词（画面+主体+动作+镜头+环境光）；R2V 时按参考顺序用 ref_1/ref_2...（或 @Image1/@Video1/@Audio1）引用"
+    },
+    {
+      "name": "sound",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "可选：声音/对白/环境音/配乐描述；非空时追加为 '\\n\\nSound: ...'"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "prompt",
+      "type": "string",
+      "description": "整理后的完整提示词（接 magi2-gen.prompt）"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    },
+    {
+      "name": "length",
+      "type": "integer",
+      "description": "提示词字符数"
+    }
+  ],
+  "files": [
+    "flowx_client.py"
+  ],
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

@@ -2,7 +2,7 @@
   "name": "magi2-gen",
   "version": "1.0.0",
   "displayName": "MAGI-2 生成（T2V / I2V / R2V）",
-  "description": "MAGI-2 音视频生成：T2V（只给 prompt）/ I2V（给 image 首帧图）/ R2V（reference_images 逗号多图 + reference_video + reference_audio，prompt 用 ref_1/ref_2... 引用）。输出带 44.1kHz 立体声 AAC 音轨 mp4，352p/540p/720p，12.5/25fps，默认 16 步无 CFG。支持取消（立即 DELETE sidecar job）",
+  "description": "MAGI-2 音视频生成核心（T2V/I2V/R2V）：媒体输入接线 image/reference_*；提示词/尺寸/采样/性能参数分别由 magi2-prompt / magi2-size / magi2-sampling / magi2-perf 节点绑定提供；输出带 44.1kHz 立体声 AAC 音轨 mp4。支持取消（立即 DELETE sidecar job）",
   "category": "video",
   "language": "python",
   "inputs": [],
@@ -61,7 +61,7 @@
       "name": "prompt",
       "type": "string",
       "required": true,
-      "description": "提示词（R2V 里按顺序 ref_1/ref_2... 引用参考媒体）"
+      "description": "提示词对象串（接 Magi2Prompt.prompt）"
     },
     {
       "name": "image",
@@ -88,130 +88,118 @@
       "description": "R2V 参考音频对象 ID（AUDIO 对象，单个）；与 reference_video 同给时并入同一参考组"
     },
     {
-      "name": "resolution",
-      "type": "string",
-      "default": "352p",
-      "description": "分辨率档 352p/540p/720p（width/height=0 时生效）"
-    },
-    {
-      "name": "aspect_ratio",
-      "type": "string",
-      "default": "16:9",
-      "description": "宽高比 16:9/9:16/4:3/3:4/1:1/21:9"
-    },
-    {
       "name": "width",
       "type": "integer",
       "default": 0,
-      "description": "显式宽（0=按 resolution/aspect_ratio 预设）"
+      "description": "帧宽（接 Magi2Size.width）"
     },
     {
       "name": "height",
       "type": "integer",
       "default": 0,
-      "description": "显式高（0=预设）"
+      "description": "帧高（接 Magi2Size.height）"
     },
     {
       "name": "fps",
       "type": "float",
       "default": 12.5,
-      "description": "帧率 12.5 或 25"
+      "description": "帧率 12.5/25（接 Magi2Size.fps）"
     },
     {
       "name": "seconds",
       "type": "float",
       "default": 5.0,
-      "description": "时长（秒）"
+      "description": "时长秒（接 Magi2Size.seconds）"
     },
     {
       "name": "steps",
       "type": "integer",
       "default": 16,
-      "description": "去噪步数（16 全量；社区 DMD2 LoRA 可 4~6）"
+      "description": "采样参数（接 Magi2Sampling 对应输出）"
     },
     {
       "name": "seed",
       "type": "integer",
       "default": -1,
-      "description": "种子（-1 随机）"
+      "description": "采样参数（接 Magi2Sampling 对应输出）"
     },
     {
       "name": "top_k",
       "type": "integer",
       "default": 8,
-      "description": "MoE top-k"
+      "description": "采样参数（接 Magi2Sampling 对应输出）"
     },
     {
       "name": "cache_mode",
       "type": "string",
       "default": "Off (Exact)",
-      "description": "步间缓存 Off (Exact)/Fast (1.5x)/Turbo (1.9x)"
+      "description": "采样参数（接 Magi2Sampling 对应输出）"
     },
     {
       "name": "sampler",
       "type": "string",
       "default": "euler",
-      "description": "采样器 euler"
+      "description": "采样参数（接 Magi2Sampling 对应输出）"
     },
     {
       "name": "scheduler",
       "type": "string",
       "default": "magi2_shifted",
-      "description": "调度器 magi2_shifted"
+      "description": "采样参数（接 Magi2Sampling 对应输出）"
     },
     {
       "name": "video_shift",
       "type": "float",
       "default": 7.0,
-      "description": "视频 shift"
+      "description": "采样参数（接 Magi2Sampling 对应输出）"
     },
     {
       "name": "audio_shift",
       "type": "float",
       "default": 3.0,
-      "description": "音频 shift"
+      "description": "采样参数（接 Magi2Sampling 对应输出）"
     },
     {
       "name": "vram_preset",
       "type": "string",
       "default": "Auto (Detect GPU)",
-      "description": "显存预设 Auto (Detect GPU)/8-12 GB (Ultra Low VRAM)/16 GB (Low VRAM)/24 GB (Balanced)/32 GB (Fast)/Manual"
+      "description": "性能参数（接 Magi2Perf 对应输出）"
     },
     {
       "name": "vram_cache_gb",
       "type": "float",
       "default": 0.0,
-      "description": "vram_cache_gb（Manual 时生效）"
+      "description": "性能参数（接 Magi2Perf 对应输出）"
     },
     {
       "name": "ram_cache_gb",
       "type": "float",
       "default": 0.0,
-      "description": "ram_cache_gb（0=自动用大部分空闲 RAM）"
+      "description": "性能参数（接 Magi2Perf 对应输出）"
     },
     {
       "name": "experts_per_batch",
       "type": "integer",
       "default": 64,
-      "description": "experts_per_batch"
+      "description": "性能参数（接 Magi2Perf 对应输出）"
     },
     {
       "name": "token_chunk",
       "type": "integer",
       "default": 1024,
-      "description": "token_chunk"
+      "description": "性能参数（接 Magi2Perf 对应输出）"
     },
     {
       "name": "tile_size",
       "type": "integer",
       "default": -1,
-      "description": "VAE 解码分块（-1=自动，256/512 手动）"
+      "description": "性能参数（接 Magi2Perf 对应输出）"
     },
     {
       "name": "attention_backend",
       "type": "string",
       "default": "Default",
-      "description": "注意力后端 Default/Flash H8/SageAttention/...（默认最稳）"
+      "description": "采样参数（接 Magi2Sampling 对应输出）"
     },
     {
       "name": "port",
@@ -253,7 +241,7 @@
   ],
   "ui": {
     "entry": "ui/node-widget.js",
-    "width": 360,
+    "width": 340,
     "height": -1,
     "collapsed": false,
     "apiVersion": 1

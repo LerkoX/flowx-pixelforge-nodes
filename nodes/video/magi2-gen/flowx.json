@@ -253,8 +253,8 @@
   ],
   "ui": {
     "entry": "ui/node-widget.js",
-    "width": 320,
-    "height": 260,
+    "width": 360,
+    "height": -1,
     "collapsed": false,
     "apiVersion": 1
   },

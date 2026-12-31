@@ -48,7 +48,7 @@ import time
 from comfy_quant import (_sequential_offload)
 # --- 内联点结束 ---
 
-OP_VERSION = "e00ae966a8d0"
+OP_VERSION = "b066915e7438"
 OP_FAMILY = "qwen_image"  # 必须等于本文件 stem（gate J 校验）
 
 QWEN_DIR = os.environ.get("QWEN_IMAGE_DIR", "/models/qwen-image")
@@ -355,6 +355,75 @@ def _build_scheduler(model):
         use_dynamic_shifting=True)
 
 
+
+def _bfs_lora_payload(pipe, path):
+    """BFS 系 LoRA（lora_down/up + diff_b/norm diff 混合格式）支持。
+
+    BFS-Best-Face-Swap 的 2511 LoRA 键形如
+      diffusion_model.<layer>.lora_down.weight / lora_up.weight
+      diffusion_model.<layer>.diff_b        （bias 增量，直接加到 .bias）
+      diffusion_model.<x>.norm_q.diff       （norm weight 增量，加到 .weight）
+    diffusers 的 Qwen LoRA converter 只认 lora_down/up，遇到 diff_b/.diff
+    会报 "state_dict should be empty at this point"。这里把 diff 部分直接
+    合并进基础权重（一次性、幂等标记），其余 lora_down/up 作为 state dict
+    交给 diffusers 标准链接管。
+    非 BFS 格式（无 diff_b/.diff 键）返回 None 走原文件路径。
+    """
+    try:
+        from safetensors import safe_open as _so
+        with _so(path, framework="pt") as fp:
+            keys = list(fp.keys())
+    except Exception as e:  # noqa: BLE001
+        print(f"[qwen-image] LoRA 键探测跳过（{type(e).__name__}: {e}）",
+              flush=True)
+        return None
+    has_diff = any(k.endswith(".diff_b") or
+                   (k.endswith(".diff") and ".lora_" not in k) for k in keys)
+    if not has_diff:
+        return None
+    import torch
+    from safetensors.torch import load_file as _load_st
+    sd = _load_st(path)
+    diff = {}
+    lora_sd = {}
+    for k, v in sd.items():
+        if k.endswith(".diff_b") or (k.endswith(".diff") and
+                                     ".lora_" not in k):
+            diff[k] = v
+        else:
+            lora_sd[k] = v
+
+    tr = pipe.transformer
+    params = dict(tr.named_parameters())
+    n_ok, n_miss = 0, 0
+    miss = []
+    for k, v in diff.items():
+        base = k[:-len(".diff_b")] if k.endswith(".diff_b") \
+            else k[:-len(".diff")]
+        if base.startswith("diffusion_model."):
+            base = base[len("diffusion_model."):]
+        is_bias = k.endswith(".diff_b")
+        cands = ([base + ".bias", base + ".weight"] if is_bias
+                 else [base + ".weight", base + ".bias"])
+        target = next((c for c in cands if c in params), None)
+        if target is None:
+            n_miss += 1
+            if len(miss) < 8:
+                miss.append(base)
+            continue
+        p = params[target]
+        if p.device.type == "meta":
+            n_miss += 1
+            continue
+        with torch.no_grad():
+            p.data.add_(v.to(device=p.device, dtype=p.dtype))
+        n_ok += 1
+    print(f"[qwen-image] BFS 差分合并 {n_ok}/{len(diff)} 项"
+          f"（diff_b→bias / norm diff→weight）"
+          + (f"，未匹配 {n_miss} 例 {miss}" if n_miss else ""), flush=True)
+    return lora_sd
+
+
 def _load_loras(pipe, spec, default_scale):
     """挂 LoRA（逗号分隔多挂，name@strength 语法；diffusers 格式）。
 
@@ -394,9 +463,13 @@ def _load_loras(pipe, spec, default_scale):
         path = _resolve("loras", name)
         _require_file(path, f"LoRA（{name}）")
         ad = f"lora{i}"
-        pipe.load_lora_weights(os.path.dirname(path) or ".",
-                               weight_name=os.path.basename(path),
-                               adapter_name=ad)
+        lora_payload = _bfs_lora_payload(pipe, path)
+        if lora_payload is not None:
+            pipe.load_lora_weights(lora_payload, adapter_name=ad)
+        else:
+            pipe.load_lora_weights(os.path.dirname(path) or ".",
+                                   weight_name=os.path.basename(path),
+                                   adapter_name=ad)
         names.append(ad)
         scales.append(strength)
         print(f"[qwen-image] LoRA 挂载 {name}@{strength}", flush=True)
@@ -636,12 +709,15 @@ def register(registry):
                 "negative_prompt": "STRING", "steps": "INT",
                 "true_cfg_scale": "FLOAT", "width": "INT", "height": "INT",
                 "seed": "INT", "max_sequence_length": "INT",
-                "num_images": "INT", "image": "IMAGE", "mask": "IMAGE",
+                "num_images": "INT", "image": "IMAGE", "image2": "IMAGE",
+                "mask": "IMAGE",
                 "strength": "FLOAT", "padding_mask_crop": "INT",
                 "mask_feather": "INT"},
         outputs={"image": "IMAGE", "seed": "INT"},
         description="Qwen-Image 生成。不给 image → T2I；给 image → 全图编辑"
-                    "（edit pipe）；再给 mask（白=改动区）时按管道分两种语义："
+                    "（edit pipe；给 image2 时两张一起进编辑管线，prompt 用 "
+                    "Picture 1/Picture 2 引用——BFS head swap 等多图编辑 LoRA "
+                    "需要）；再给 mask（白=改动区）时按管道分两种语义："
                     "edit pipe → 全图指令编辑 + 输出端合成（编辑图×mask+原图"
                     "×(1-mask)，ComfyUI 式，mask_feather 羽化像素，推荐——区域"
                     "像素级锁定且不受参考一致性锁死）；inpaint pipe → 管线级"
@@ -652,8 +728,9 @@ def register(registry):
                     "16 对齐。")
     def _op_gen(model, prompt="", negative_prompt="", steps=50,
                 true_cfg_scale=4.0, width=1328, height=1328, seed=-1,
-                max_sequence_length=0, num_images=1, image=None, mask=None,
-                strength=0.6, padding_mask_crop=0, mask_feather=8):
+                max_sequence_length=0, num_images=1, image=None, image2=None,
+                mask=None, strength=0.6, padding_mask_crop=0,
+                mask_feather=8):
         import random
 
         import numpy as np
@@ -686,7 +763,13 @@ def register(registry):
             return obj
 
         img = _to_pil(image)
+        img2 = _to_pil(image2)
         msk = _to_pil(mask)
+        if img2 is not None and img is None:
+            raise ValueError("qwen_image.gen: image2 必须与 image 同给（"
+                             "Picture 1=image, Picture 2=image2）")
+        if img2 is not None and msk is not None:
+            raise ValueError("qwen_image.gen: image2 多图模式不支持 mask")
         if img is not None and "Edit" not in pipe_name:
             raise ValueError(
                 f"qwen_image.gen: 给了 image 但管道是 {pipe_name}"
@@ -727,7 +810,7 @@ def register(registry):
                       max_sequence_length=msl,
                       generator=gen)
         if img is not None:
-            kwargs["image"] = img
+            kwargs["image"] = [img, img2] if img2 is not None else img
         if msk is not None and not composite:
             kwargs["mask_image"] = msk
             kwargs["strength"] = float(strength)
@@ -797,6 +880,7 @@ def register(registry):
                 (np.clip(f, 0, 1) * 255).round().astype("uint8"))
                 for f in arr]
         print(f"[qwen-image] gen done {len(images)}张 {w}x{h} "
+              f"{'refs=2 ' if img2 is not None else ''}"
               f"steps={int(steps)} cfg={float(true_cfg_scale)} "
               f"{time.time()-t0:.1f}s", flush=True)
         return {"image": images[0] if len(images) == 1 else images,

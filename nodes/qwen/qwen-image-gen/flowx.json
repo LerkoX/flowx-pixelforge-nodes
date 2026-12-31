@@ -65,6 +65,17 @@
       }
     },
     {
+      "name": "image2",
+      "type": "string",
+      "required": false,
+      "default": "",
+      "description": "第二张参考图（可选，IMAGE 对象引用）——多图编辑模式：image=Picture 1、image2=Picture 2（BFS head swap LoRA 等需要；不支持与 mask 同用）",
+      "source": {
+        "nodeRef": "load-image",
+        "output": "image"
+      }
+    },
+    {
       "name": "mask",
       "type": "string",
       "required": false,

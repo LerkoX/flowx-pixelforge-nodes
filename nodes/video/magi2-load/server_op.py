@@ -28,7 +28,7 @@ import urllib.error
 import urllib.request
 
 # OP_VERSION 由 nodes/_tools/sync-common.py 依本文件内容自动改写（幂等），禁止手改。
-OP_VERSION = "5a2606c39a74"
+OP_VERSION = "a5d36ce347f7"
 OP_FAMILY = "magi2"
 
 
@@ -397,7 +397,7 @@ def _ext_engine_name(port):
     return f"magi2@{int(port)}"
 
 
-def _register_ext_engine(port, st=None):
+def _register_ext_engine(port, st=None, vram_mb=0):
     try:
         from app import ext_engines
     except Exception:
@@ -410,7 +410,7 @@ def _register_ext_engine(port, st=None):
         paths = st.get("paths") or {}
         ext_engines.register(
             _ext_engine_name(port), kind="sidecar", pid=st.get("pid"),
-            port=port, vram_mb=0,
+            port=port, vram_mb=int(vram_mb or 0),
             health_url=f"http://127.0.0.1:{port}/health",
             release_url=f"http://127.0.0.1:{port}/free",
             auto_release=True,
@@ -795,14 +795,16 @@ def register(registry):
         for p in ports:
             st = _read_state(p)
             pp = int(st.get("port") or p)
-            resp = _http_call("POST", f"http://127.0.0.1:{pp}/free", {}, timeout=120)
-            ok = bool(resp and resp.get("ok"))
+            stc, body = _http_call("POST", f"http://127.0.0.1:{pp}/free",
+                                   {}, timeout=120)
+            ok = stc == 200 and isinstance(body, dict) and bool(body.get("ok"))
+            resp = body if isinstance(body, (dict, list)) else str(body)
             if not ok:
                 ok_all = False
             else:
                 _register_ext_engine(pp, vram_mb=0)
             results.append({"port": pp, "ok": ok, "response": resp})
-            print(f"[magi2] free port={pp}: {resp}", flush=True)
+            print(f"[magi2] free port={pp} status={stc}: {resp}", flush=True)
         if len(results) == 1:
             r0 = results[0]
             if not r0["ok"]:

@@ -81,6 +81,41 @@ with tempfile.TemporaryDirectory() as d:
     finally:
         m.TMP_ROOT, m.MIN_DISK_FREE_MB = old_root, old_min
 
+# 算子 _op_free 冒烟（stub sidecar HTTP：/free 返回 ok）
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import threading
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_POST(self):
+        n=int(self.headers.get("Content-Length") or 0); self.rfile.read(n)
+        raw=json.dumps({"ok": True, "vram_free_mb": 11000, "vram_total_mb": 11912}).encode()
+        self.send_response(200); self.send_header("Content-Type","application/json")
+        self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
+port = ThreadingHTTPServer(("127.0.0.1", 0), H).server_address[1]
+srv = ThreadingHTTPServer(("127.0.0.1", port), H)
+# 用同一端口重建（上面的占位 socket 释放）
+srv.server_close()
+srv = ThreadingHTTPServer(("127.0.0.1", port), H)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+class _FakeReg:
+    def __init__(self): self.ops = {}
+    def register(self, name, inputs, outputs, description=""):
+        def deco(fn):
+            self.ops[name.split("@")[0]] = fn
+            return fn
+        return deco
+
+with tempfile.TemporaryDirectory() as d:
+    m.STATE_FILE = os.path.join(d, "state.json")
+    m._write_state({"pid": 999999, "port": port, "fingerprint": "x"})
+    reg = _FakeReg(); m.register(reg)
+    out = reg.ops["magi2.free"](port=0)
+    info = json.loads(out["freed"])
+    check("magi2.free 调 /free 返回 ok", info.get("ok") is True
+          and info.get("vram_free_mb") == 11000)
+srv.shutdown()
+
 print()
 if FAILED:
     print("FAILED:", FAILED); sys.exit(1)

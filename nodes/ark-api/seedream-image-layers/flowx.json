@@ -1,0 +1,131 @@
+{
+  "name": "seedream-image-layers",
+  "displayName": "Seedream 图层拆分（火山方舟）",
+  "description": "Seedream 图层拆分：把单张图拆成 1 张底图 + 多个带透明通道的 PNG 图层（5.5 最多 99 层、5.0 最多 16 层），返回每层的 z_index / name / description / bounding_box，5.5 可选富文本 OCR。适合角色卡、电商图的分层素材与重新排版。任一图层失败则整体报错（不支持部分成功）。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": ["image", "seedream", "ark", "cloud"],
+  "icon": "🗂️",
+  "language": "python",
+  "entry": "main.py",
+  "files": ["flowx_client.py", "ark_api.py"],
+  "parameters": [
+    {
+      "name": "image",
+      "type": "string",
+      "description": "待拆分图（必填，只能 1 张）：本地路径（自动 base64，≤30MB，png/jpeg）/ http(s) URL / data URI。宽高比 1/16~16，总像素 262144~36000000",
+      "required": true,
+      "default": ""
+    },
+    {
+      "name": "prompt",
+      "type": "string",
+      "description": "拆分意图（可选）：指定要拆出哪些元素；留空则模型自动识别所有主要元素",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "description": "模型 ID：doubao-seedream-5-5-261028（默认，最多 99 层 + OCR）/ -5-0-pro-260628 / -5-0-flash-260915（各最多 16 层）。4.0 不支持图层拆分",
+      "required": false,
+      "default": "doubao-seedream-5-5-261028"
+    },
+    {
+      "name": "size",
+      "type": "string",
+      "description": "输出分辨率档位（图层拆分只支持档位）：1K / 1.5K / 2K / auto（按输入图尺寸与宽高比自适应，默认 auto）",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "output_format",
+      "type": "string",
+      "description": "底图格式：png / jpeg（图层始终为 png）",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "watermark",
+      "type": "string",
+      "description": "水印：true / false。留空不传",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "layer_max_images",
+      "type": "string",
+      "description": "最多输出图片总数（含底图），仅 Seedream 5.5 支持：2~100，默认 30。值越大拆分通常越细；按该值预扣 IPM，未用完会释放",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "text_recognition",
+      "type": "string",
+      "description": "富文本 OCR（仅 Seedream 5.5）：true=对规整文字图层额外返回文本内容与样式（加粗/斜体/下划线/删除线/阴影/半透明）。默认 false",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "base_url",
+      "type": "string",
+      "description": "方舟 API 基地址，默认 https://ark.cn-beijing.volces.com/api/v3",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "api_key",
+      "type": "string",
+      "description": "方舟 API Key；留空回退执行机环境变量 ARK_API_KEY",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "timeout",
+      "type": "integer",
+      "description": "同步请求超时（秒），默认 900",
+      "required": false,
+      "default": 900
+    },
+    {
+      "name": "filename_prefix",
+      "type": "string",
+      "description": "产物文件名前缀（自动追加时间戳与 base/layerNN 标记）",
+      "required": false,
+      "default": "seedream-layers"
+    },
+    {
+      "name": "output_dir",
+      "type": "string",
+      "description": "落盘目录（须在 Studio 媒体白名单内，默认 ~/flowx-output）",
+      "required": false,
+      "default": "~/flowx-output"
+    }
+  ],
+  "env": {
+    "IMAGE": "{{ Param.image }}",
+    "PROMPT": "{{ Param.prompt }}",
+    "MODEL": "{{ Param.model }}",
+    "SIZE": "{{ Param.size }}",
+    "OUTPUT_FORMAT": "{{ Param.output_format }}",
+    "WATERMARK": "{{ Param.watermark }}",
+    "LAYER_MAX_IMAGES": "{{ Param.layer_max_images }}",
+    "TEXT_RECOGNITION": "{{ Param.text_recognition }}",
+    "BASE_URL": "{{ Param.base_url }}",
+    "API_KEY": "{{ Param.api_key }}",
+    "TIMEOUT": "{{ Param.timeout }}",
+    "FILENAME_PREFIX": "{{ Param.filename_prefix }}",
+    "OUTPUT_DIR": "{{ Param.output_dir }}"
+  },
+  "outputs": [
+    {"name": "base_path", "type": "string", "description": "底图本地路径（z_index=0）"},
+    {"name": "layer_paths", "type": "string", "description": "图层 PNG 本地路径 JSON 数组（按 z_index 升序）"},
+    {"name": "layers", "type": "string", "description": "图层详情 JSON 数组：path / z_index / name / description / bounding_box / text_recognition"},
+    {"name": "count", "type": "integer", "description": "图层数量（不含底图）"},
+    {"name": "model", "type": "string", "description": "实际使用的模型"},
+    {"name": "elapsed_seconds", "type": "integer", "description": "耗时（秒）"}
+  ],
+  "extract": {"type": "codec-block", "maxOutputSize": 8388608},
+  "timeout": 1200,
+  "executor": {"supportedTypes": ["local"], "preferredType": "local"}
+}

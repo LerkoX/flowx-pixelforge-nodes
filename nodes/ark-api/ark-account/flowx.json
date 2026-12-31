@@ -1,0 +1,51 @@
+{
+  "name": "ark-account",
+  "displayName": "方舟账号自检（模型/开通状态）",
+  "description": "GET /models 列出账号可见模型，并逐模型发零成本探测请求判断是否已开通（ModelNotOpen）。key 能看到模型 ≠ 已开通——未开通时调用会统一报 ModelNotOpen。探测请求必然被参数校验拒绝，不创建任务、不计费。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": ["seedance", "seedream", "ark", "cloud"],
+  "icon": "🪪",
+  "language": "python",
+  "entry": "main.py",
+  "files": ["flowx_client.py", "ark_api.py"],
+  "parameters": [
+    {
+      "name": "probe_models",
+      "type": "string",
+      "description": "要探测开通状态的模型 ID 列表（逗号/换行分隔）。留空=自动探测 /models 里所有 seedance / seedream / seed-audio / seed3d 模型",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "base_url",
+      "type": "string",
+      "description": "方舟 API 基地址，默认 https://ark.cn-beijing.volces.com/api/v3",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "api_key",
+      "type": "string",
+      "description": "方舟 API Key；留空回退执行机环境变量 ARK_API_KEY",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "env": {
+    "PROBE_MODELS": "{{ Param.probe_models }}",
+    "BASE_URL": "{{ Param.base_url }}",
+    "API_KEY": "{{ Param.api_key }}"
+  },
+  "outputs": [
+    {"name": "models", "type": "string", "description": "账号可见的全部模型 ID（JSON 数组）"},
+    {"name": "opened", "type": "string", "description": "已开通的模型 ID（JSON 数组）"},
+    {"name": "not_opened", "type": "string", "description": "未开通的模型 ID（JSON 数组，需到方舟控制台开通）"},
+    {"name": "notes", "type": "string", "description": "逐模型探测说明（JSON 对象）"},
+    {"name": "count", "type": "integer", "description": "可见模型总数"},
+    {"name": "elapsed_seconds", "type": "integer", "description": "耗时（秒）"}
+  ],
+  "extract": {"type": "codec-block", "maxOutputSize": 4194304},
+  "timeout": 600,
+  "executor": {"supportedTypes": ["local"], "preferredType": "local"}
+}

@@ -1,0 +1,163 @@
+{
+  "name": "seedream-image-generate",
+  "displayName": "Seedream 图片生成（火山方舟）",
+  "description": "调火山方舟 Seedream 图片生成 API（同步）：文生图 / 单图生图 / 多图生图（5.5·5.0 ≤10 张，4.0 ≤14 张）/ 原生 RGBA 透明底（5.5·5.0）/ 组图（仅 4.0）。产物立即落盘（URL 仅 24h 有效）。纯客户端节点。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": ["image", "seedream", "ark", "cloud"],
+  "icon": "🖼️",
+  "language": "python",
+  "entry": "main.py",
+  "files": ["flowx_client.py", "ark_api.py"],
+  "parameters": [
+    {
+      "name": "prompt",
+      "type": "string",
+      "description": "图片描述。建议中文 ≤300 字 / 英文 ≤600 词（过长易丢失元素）。用自然语言描述宽高比/形状/用途，模型会据此决定尺寸（配合 size 档位方式）",
+      "required": true,
+      "default": ""
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "description": "模型 ID：doubao-seedream-5-5-261028（默认）/ -5-0-pro-260628 / -5-0-flash-260915 / -4-0-20260415。可用 ark-account 查账号实际可用的 ID",
+      "required": false,
+      "default": "doubao-seedream-5-5-261028"
+    },
+    {
+      "name": "images",
+      "type": "string",
+      "description": "参考图列表（JSON 数组或逗号/换行分隔）：本地路径（自动 base64，单张 ≤30MB）/ http(s) URL / data URI。上限 5.5·5.0=10 张、4.0=14 张",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "size",
+      "type": "string",
+      "description": "尺寸，两种方式不可混用：① 档位 1K/1.5K/2K（5.5·5.0）或 1K/2K/4K（4.0），由模型按 prompt 判断宽高；② 像素值 <宽>x<高>，须同时满足总像素与宽高比范围（5.5: 921600~8294400；5.0: 921600~4624220；4.0: 921600~16777216；宽高比 1/16~16）",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "output_format",
+      "type": "string",
+      "description": "输出格式（仅 5.5/5.0）：png / jpeg。5.5 默认 png，5.0 默认 jpeg。jpeg 不能与 background=transparent 同用",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "background",
+      "type": "string",
+      "description": "透明通道（仅 5.5/5.0）：auto（5.5 默认，按 prompt 与格式判断）/ transparent（RGBA 透明底）/ opaque（5.0 默认）。4.0 不支持",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "watermark",
+      "type": "string",
+      "description": "水印：true=右下角「AI 生成」水印（服务端默认 true）/ false=无水印。留空不传",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "optimize_mode",
+      "type": "string",
+      "description": "提示词优化模式：standard（默认，质量更高更慢）/ fast（5.0-pro 与 4.0 支持，更快略差）。留空不传",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "sequential",
+      "type": "string",
+      "description": "组图模式（仅 Seedream 4.0）：true=sequential_image_generation=auto，生成一组内容关联的图片；false=单图。5.5/5.0 不支持",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "max_images",
+      "type": "string",
+      "description": "组图最大张数（仅 4.0 且 sequential=true）：1~15，且 参考图数量 + 组图数量 ≤ 15",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "response_format",
+      "type": "string",
+      "description": "返回方式：url（默认，节点会立即下载落盘）/ b64_json（直接返回 base64，节点解码落盘）",
+      "required": false,
+      "default": "url"
+    },
+    {
+      "name": "safety_identifier",
+      "type": "string",
+      "description": "终端用户唯一标识（英文 ≤64 字符，建议哈希后的用户 ID）。仅 5.5/5.0 支持",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "base_url",
+      "type": "string",
+      "description": "方舟 API 基地址，默认 https://ark.cn-beijing.volces.com/api/v3",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "api_key",
+      "type": "string",
+      "description": "方舟 API Key；留空回退执行机环境变量 ARK_API_KEY",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "timeout",
+      "type": "integer",
+      "description": "同步请求超时（秒），默认 900",
+      "required": false,
+      "default": 900
+    },
+    {
+      "name": "filename_prefix",
+      "type": "string",
+      "description": "产物文件名前缀（自动追加时间戳与序号）",
+      "required": false,
+      "default": "seedream"
+    },
+    {
+      "name": "output_dir",
+      "type": "string",
+      "description": "落盘目录（须在 Studio 媒体白名单内，默认 ~/flowx-output）",
+      "required": false,
+      "default": "~/flowx-output"
+    }
+  ],
+  "env": {
+    "PROMPT": "{{ Param.prompt }}",
+    "MODEL": "{{ Param.model }}",
+    "IMAGES": "{{ Param.images }}",
+    "SIZE": "{{ Param.size }}",
+    "OUTPUT_FORMAT": "{{ Param.output_format }}",
+    "BACKGROUND": "{{ Param.background }}",
+    "WATERMARK": "{{ Param.watermark }}",
+    "OPTIMIZE_MODE": "{{ Param.optimize_mode }}",
+    "SEQUENTIAL": "{{ Param.sequential }}",
+    "MAX_IMAGES": "{{ Param.max_images }}",
+    "RESPONSE_FORMAT": "{{ Param.response_format }}",
+    "SAFETY_IDENTIFIER": "{{ Param.safety_identifier }}",
+    "BASE_URL": "{{ Param.base_url }}",
+    "API_KEY": "{{ Param.api_key }}",
+    "TIMEOUT": "{{ Param.timeout }}",
+    "FILENAME_PREFIX": "{{ Param.filename_prefix }}",
+    "OUTPUT_DIR": "{{ Param.output_dir }}"
+  },
+  "outputs": [
+    {"name": "file_paths", "type": "string", "description": "落盘图片路径 JSON 数组（按生成顺序）"},
+    {"name": "sizes", "type": "string", "description": "对应尺寸 JSON 数组（如 2048x2048）"},
+    {"name": "count", "type": "integer", "description": "成功落盘张数"},
+    {"name": "failed", "type": "string", "description": "失败项说明 JSON 数组"},
+    {"name": "model", "type": "string", "description": "实际使用的模型"},
+    {"name": "elapsed_seconds", "type": "integer", "description": "耗时（秒）"}
+  ],
+  "extract": {"type": "codec-block", "maxOutputSize": 4194304},
+  "timeout": 1200,
+  "executor": {"supportedTypes": ["local"], "preferredType": "local"}
+}

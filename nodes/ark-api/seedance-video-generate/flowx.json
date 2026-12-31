@@ -1,0 +1,263 @@
+{
+  "name": "seedance-video-generate",
+  "displayName": "Seedance 视频生成（火山方舟）",
+  "description": "调火山方舟 Seedance 视频生成 API（doubao-seedance-2.6/2.5/2.0 系列）：文生视频 / 首帧 / 首尾帧 / 全模态参考（图+视频+音频）/ 样片→正式。异步任务 + 轮询 + 下载落盘。纯客户端节点（不走推理服务）。注意：Seedance 2.0+ 不支持直接上传含真人人脸的参考图/视频；参考视频只接受公网 URL 或 asset://（不支持 base64）；无 seed 参数。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": ["video", "seedance", "ark", "cloud"],
+  "icon": "🎞️",
+  "language": "python",
+  "entry": "main.py",
+  "files": ["flowx_client.py", "ark_api.py"],
+  "parameters": [
+    {
+      "name": "prompt",
+      "type": "string",
+      "description": "视频描述。建议中文 ≤500 字 / 英文 ≤1000 词（过长会分散注意力）。对话内容放双引号内有助音频生成。纯参考/首帧模式下可留空（配合 draft_task_id 时必须留空或仅写补充说明）",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "description": "模型 ID：doubao-seedance-2-6-261215（默认）/ -2-6-flash-261215 / -2-5-260628 / -2-5-flash-261115 / -2-0-260128 / -2-0-fast-260128 / -2-0-mini-260615。带日期后缀易记错，可用 ark-account 节点查账号实际可用的 ID",
+      "required": false,
+      "default": "doubao-seedance-2-6-261215"
+    },
+    {
+      "name": "wait_mode",
+      "type": "string",
+      "description": "submit_wait=提交并轮询到完成后下载落盘（默认）；submit_only=仅提交返回 task_id（配合 ark-task-query 异步取货）",
+      "required": false,
+      "default": "submit_wait"
+    },
+    {
+      "name": "first_frame",
+      "type": "string",
+      "description": "首帧图：本地路径（自动转 base64，≤30MB）/ http(s) URL / asset://<素材ID>。与参考媒体互斥",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "last_frame",
+      "type": "string",
+      "description": "尾帧图（首尾帧模式，role=last_frame）。与参考媒体互斥；宽高比不一致时以首帧为准自动裁剪",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "ref_images",
+      "type": "string",
+      "description": "参考图列表（role=reference_image）：JSON 数组或逗号/换行分隔的本地路径/URL/asset://。上限：2.6/2.5=30、flash=10、2.0=9。与首尾帧互斥",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "ref_videos",
+      "type": "string",
+      "description": "参考视频列表（role=reference_video）：**只接受公网 http(s) URL 或 asset://<素材ID>，不支持本地文件/base64**。上限：2.6/2.5=10、flash=5、2.0=3；单段 2~30s（2.0 为 2~15s），总时长 ≤30s（2.0 ≤15s），单个 ≤200MB",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "ref_audio",
+      "type": "string",
+      "description": "参考音频列表（role=reference_audio）：本地 wav/mp3（自动 base64，≤15MB）或 URL/asset://。上限：2.6/2.5=10、flash=5、2.0=3；2.0 系列不可单独传音频（须搭配图或视频）",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "draft_task_id",
+      "type": "string",
+      "description": "样片任务 ID（Seedance 2.5 样片模式第二步：基于 Draft 视频生成正式视频）。Draft 任务 ID 有效期 14 天",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "task_type",
+      "type": "string",
+      "description": "全模态参考子任务类型（仅 2.5/2.6）：auto=模型自动判定（默认）/ reference=参考生视频 / edit=视频编辑（须含参考视频，ratio 必须 adaptive，duration 必须 -1）/ extend=视频延长（须含参考视频，ratio 必须 adaptive）。显式指定可把异步报错提前到提交时",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "ratio",
+      "type": "string",
+      "description": "宽高比：16:9 / 4:3 / 1:1 / 3:4 / 9:16 / 21:9 / adaptive。留空用模型默认（adaptive）。视频编辑/延长/首帧/首尾帧任务只能 adaptive",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "duration",
+      "type": "string",
+      "description": "时长（秒）：2.5/2.6 系列 4~30 或 -1（智能）；2.0 系列 4~15 或 -1。留空用模型默认。计费与时长相关",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "resolution",
+      "type": "string",
+      "description": "分辨率：480p / 720p / 1080p / 4k（各系列可选值不同，默认 720p）。2.5/2.6 的 1080p/4k 与 2.0 的 4k 为 10bit H.265，部分播放器不兼容",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "generate_audio",
+      "type": "string",
+      "description": "是否生成同步音频：true（默认，模型自动生成人声/音效/配乐）/ false（无声）。留空则不传该参数用服务端默认 true",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "watermark",
+      "type": "string",
+      "description": "水印：true=右下角加「AI 生成」水印 / false=无水印。留空用服务端默认 false",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "output_format",
+      "type": "string",
+      "description": "输出格式（仅 2.5/2.6）：mp4（默认，兼容性最好）/ mov（高色彩精度，H.264+yuv444p+PCM，适合调色合成；部分播放器不兼容）",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "return_last_frame",
+      "type": "string",
+      "description": "true=返回尾帧图（jpeg，经 content.last_frame_url 获取，节点会下载到 last_frame_path），可把上一段尾帧作为下一段首帧做连续生成。默认 false",
+      "required": false,
+      "default": "false"
+    },
+    {
+      "name": "draft",
+      "type": "string",
+      "description": "样片模式（仅 Seedance 2.5）：true=生成 480p 预览样片（确认结构/镜头/动作后再用 draft_task_id 生成正式视频）。默认 false",
+      "required": false,
+      "default": "false"
+    },
+    {
+      "name": "priority",
+      "type": "string",
+      "description": "队列优先级 0~9（数值越大越靠前，仅同一 Endpoint 内生效，不会打断 running 任务）。留空=0",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "execution_expires_after",
+      "type": "string",
+      "description": "任务超时阈值（秒），3600~259200，默认 172800（48h）。超时任务会被自动终止并标记 expired",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "callback_url",
+      "type": "string",
+      "description": "状态变更回调地址（方舟 POST 推送，结构同查询接口）。一般留空用轮询",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "safety_identifier",
+      "type": "string",
+      "description": "终端用户唯一标识（英文，≤64 字符，建议哈希后的用户 ID），用于平台风控。留空不传",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "base_url",
+      "type": "string",
+      "description": "方舟 API 基地址，默认 https://ark.cn-beijing.volces.com/api/v3（其他区域按控制台文档改）",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "api_key",
+      "type": "string",
+      "description": "方舟 API Key；留空回退执行机环境变量 ARK_API_KEY。强烈建议用环境变量，避免 key 落进执行快照",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "description": "轮询间隔（秒），官方纪律 ≥10",
+      "required": false,
+      "default": 10
+    },
+    {
+      "name": "timeout",
+      "type": "integer",
+      "description": "等待任务完成的最长时间（秒），默认 1800。超时后任务仍在云端运行，可用 ark-task-query 续查",
+      "required": false,
+      "default": 1800
+    },
+    {
+      "name": "cancel_on_abort",
+      "type": "string",
+      "description": "终止执行时是否尽量取消云端任务：true（默认）=终止瞬间若任务仍 queued 则 DELETE 取消；已 running 无法取消（方舟限制），保留 task_id 供 ark-task-query 取回。false=一律保留任务",
+      "required": false,
+      "default": "true"
+    },
+    {
+      "name": "filename_prefix",
+      "type": "string",
+      "description": "产物文件名前缀（自动追加时间戳与 .mp4）",
+      "required": false,
+      "default": "seedance"
+    },
+    {
+      "name": "output_dir",
+      "type": "string",
+      "description": "落盘目录（须在 Studio 媒体白名单内，默认 ~/flowx-output）。任务标识同时追加到该目录的 .ark_tasks.jsonl",
+      "required": false,
+      "default": "~/flowx-output"
+    }
+  ],
+  "env": {
+    "PROMPT": "{{ Param.prompt }}",
+    "MODEL": "{{ Param.model }}",
+    "WAIT_MODE": "{{ Param.wait_mode }}",
+    "FIRST_FRAME": "{{ Param.first_frame }}",
+    "LAST_FRAME": "{{ Param.last_frame }}",
+    "REF_IMAGES": "{{ Param.ref_images }}",
+    "REF_VIDEOS": "{{ Param.ref_videos }}",
+    "REF_AUDIO": "{{ Param.ref_audio }}",
+    "DRAFT_TASK_ID": "{{ Param.draft_task_id }}",
+    "TASK_TYPE": "{{ Param.task_type }}",
+    "RATIO": "{{ Param.ratio }}",
+    "DURATION": "{{ Param.duration }}",
+    "RESOLUTION": "{{ Param.resolution }}",
+    "GENERATE_AUDIO": "{{ Param.generate_audio }}",
+    "WATERMARK": "{{ Param.watermark }}",
+    "OUTPUT_FORMAT": "{{ Param.output_format }}",
+    "RETURN_LAST_FRAME": "{{ Param.return_last_frame }}",
+    "DRAFT": "{{ Param.draft }}",
+    "PRIORITY": "{{ Param.priority }}",
+    "EXECUTION_EXPIRES_AFTER": "{{ Param.execution_expires_after }}",
+    "CALLBACK_URL": "{{ Param.callback_url }}",
+    "SAFETY_IDENTIFIER": "{{ Param.safety_identifier }}",
+    "BASE_URL": "{{ Param.base_url }}",
+    "API_KEY": "{{ Param.api_key }}",
+    "POLL_INTERVAL": "{{ Param.poll_interval }}",
+    "TIMEOUT": "{{ Param.timeout }}",
+    "CANCEL_ON_ABORT": "{{ Param.cancel_on_abort }}",
+    "FILENAME_PREFIX": "{{ Param.filename_prefix }}",
+    "OUTPUT_DIR": "{{ Param.output_dir }}"
+  },
+  "outputs": [
+    {"name": "task_id", "type": "string", "description": "云端任务 ID（失败/中断/超时也已保留，可用 ark-task-query 续查）"},
+    {"name": "status", "type": "string", "description": "succeeded / submitted（submit_only）/ interrupted / timeout / failed / download_failed"},
+    {"name": "file_path", "type": "string", "description": "下载落盘的 mp4/mov 本地路径（成功时）"},
+    {"name": "last_frame_path", "type": "string", "description": "尾帧 jpg 本地路径（return_last_frame=true 且成功时）"},
+    {"name": "model", "type": "string", "description": "实际使用的模型"},
+    {"name": "duration", "type": "integer", "description": "视频时长（秒，向下取整约数）"},
+    {"name": "resolution", "type": "string", "description": "实际分辨率"},
+    {"name": "ratio", "type": "string", "description": "实际宽高比"},
+    {"name": "usage_tokens", "type": "integer", "description": "completion_tokens（计费对账依据）"},
+    {"name": "elapsed_seconds", "type": "integer", "description": "从提交到完成的总耗时（秒）"}
+  ],
+  "extract": {"type": "codec-block", "maxOutputSize": 6291456},
+  "timeout": 2400,
+  "executor": {"supportedTypes": ["local"], "preferredType": "local"}
+}

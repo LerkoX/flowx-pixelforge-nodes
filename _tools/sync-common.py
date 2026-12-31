@@ -87,6 +87,9 @@ def targets(name, node_dir):
         return node_dir.name.startswith("mm-")  # MiniMax 云 API SDK 内核（原 flowx-minimax-nodes lib/）
     if name == "mm_image_probe.py":
         return "mm_image_probe" in body  # 云端图片素材探测（mm-image-load / mm-video-frames 共用）
+    if name == "ark_api.py":
+        # 火山方舟云 API SDK 内核（Seedance 视频 / Seedream 图片 / Seed Audio 音频）
+        return node_dir.name.startswith(("seedance-", "seedream-", "seed-audio-", "ark-"))
     return False
 
 

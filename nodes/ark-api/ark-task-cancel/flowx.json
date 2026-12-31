@@ -1,0 +1,50 @@
+{
+  "name": "ark-task-cancel",
+  "displayName": "方舟任务取消/删除",
+  "description": "取消或删除火山方舟异步任务：DELETE /contents/generations/tasks/{id}。方舟只支持取消 queued（排队中）任务，running 无法取消——此时节点返回 result=not_cancellable 而非报错。删除已结束任务的记录不影响已下载的产物。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": ["video", "seedance", "ark", "cloud"],
+  "icon": "🛑",
+  "language": "python",
+  "entry": "main.py",
+  "files": ["flowx_client.py", "ark_api.py"],
+  "parameters": [
+    {
+      "name": "task_id",
+      "type": "string",
+      "description": "任务 ID（cgt-...）。可来自 seedance-video-generate / ark-task-query 的 task_id 输出",
+      "required": true,
+      "default": ""
+    },
+    {
+      "name": "base_url",
+      "type": "string",
+      "description": "方舟 API 基地址，默认 https://ark.cn-beijing.volces.com/api/v3",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "api_key",
+      "type": "string",
+      "description": "方舟 API Key；留空回退执行机环境变量 ARK_API_KEY",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "env": {
+    "TASK_ID": "{{ Param.task_id }}",
+    "BASE_URL": "{{ Param.base_url }}",
+    "API_KEY": "{{ Param.api_key }}"
+  },
+  "outputs": [
+    {"name": "task_id", "type": "string", "description": "任务 ID"},
+    {"name": "result", "type": "string", "description": "cancelled / deleted / not_cancellable / failed"},
+    {"name": "status", "type": "string", "description": "取消前的任务状态"},
+    {"name": "message", "type": "string", "description": "结果说明"},
+    {"name": "elapsed_seconds", "type": "integer", "description": "耗时（秒）"}
+  ],
+  "extract": {"type": "codec-block", "maxOutputSize": 1048576},
+  "timeout": 300,
+  "executor": {"supportedTypes": ["local"], "preferredType": "local"}
+}

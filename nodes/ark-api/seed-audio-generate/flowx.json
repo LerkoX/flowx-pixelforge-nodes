@@ -1,0 +1,131 @@
+{
+  "name": "seed-audio-generate",
+  "displayName": "Seed Audio 音频生成（火山方舟）",
+  "description": "调火山方舟 Seed Audio 1.5 音频生成（同步接口 POST /contents/generations）：文生音频 / 多模态生音频（可带图、视频、音频输入）。仅发送已验证存在的参数（model/content/duration/watermark/output_format）——方舟对未知参数会静默忽略并照常执行（真实计费）。同步接口无法中途取消。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": ["audio", "seed-audio", "ark", "cloud"],
+  "icon": "🔊",
+  "language": "python",
+  "entry": "main.py",
+  "files": ["flowx_client.py", "ark_api.py"],
+  "parameters": [
+    {
+      "name": "prompt",
+      "type": "string",
+      "description": "音频描述（要生成的声音内容/风格）。与媒体输入至少给一项。⚠️ 实测：**时长由 prompt 自然语言控制**——写「请生成一段 10 秒钟的…」即得 10s（2026-12-31 真机：写明 10 秒 → 10.000s；不写时长 → 仅 0.48s）",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "description": "模型 ID：doubao-seed-audio-1-5-261128（默认）。可用 ark-account 查账号实际可用的 ID",
+      "required": false,
+      "default": "doubao-seed-audio-1-5-261128"
+    },
+    {
+      "name": "images",
+      "type": "string",
+      "description": "参考图列表（JSON 数组或逗号/换行分隔）：本地路径（自动 base64，≤30MB）/ http(s) URL",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "videos",
+      "type": "string",
+      "description": "参考视频列表：**只接受公网 http(s) URL 或 asset://<素材ID>**（不支持本地文件/base64）",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "audios",
+      "type": "string",
+      "description": "参考音频列表：本地 wav/mp3（自动 base64，≤15MB）或 http(s) URL",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "duration",
+      "type": "string",
+      "description": "⚠️ 实验性、当前基本不可用：实测 Seed Audio 1.5 的 text_to_audio 任务传 duration 会报「This parameter is only supported for music requests」（该模型 task_type 无 music 能力）。**控制时长请改在 prompt 里用自然语言写明**。留空不传（推荐）",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "watermark",
+      "type": "string",
+      "description": "水印：true / false。留空不传",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "output_format",
+      "type": "string",
+      "description": "输出格式（取值未在文档中确认，默认不传由服务端决定，实测返回 wav）",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "base_url",
+      "type": "string",
+      "description": "方舟 API 基地址，默认 https://ark.cn-beijing.volces.com/api/v3",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "api_key",
+      "type": "string",
+      "description": "方舟 API Key；留空回退执行机环境变量 ARK_API_KEY",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "timeout",
+      "type": "integer",
+      "description": "同步请求超时（秒），默认 900",
+      "required": false,
+      "default": 900
+    },
+    {
+      "name": "filename_prefix",
+      "type": "string",
+      "description": "产物文件名前缀（自动追加时间戳与序号）",
+      "required": false,
+      "default": "seed-audio"
+    },
+    {
+      "name": "output_dir",
+      "type": "string",
+      "description": "落盘目录（须在 Studio 媒体白名单内，默认 ~/flowx-output）",
+      "required": false,
+      "default": "~/flowx-output"
+    }
+  ],
+  "env": {
+    "PROMPT": "{{ Param.prompt }}",
+    "MODEL": "{{ Param.model }}",
+    "IMAGES": "{{ Param.images }}",
+    "VIDEOS": "{{ Param.videos }}",
+    "AUDIOS": "{{ Param.audios }}",
+    "DURATION": "{{ Param.duration }}",
+    "WATERMARK": "{{ Param.watermark }}",
+    "OUTPUT_FORMAT": "{{ Param.output_format }}",
+    "BASE_URL": "{{ Param.base_url }}",
+    "API_KEY": "{{ Param.api_key }}",
+    "TIMEOUT": "{{ Param.timeout }}",
+    "FILENAME_PREFIX": "{{ Param.filename_prefix }}",
+    "OUTPUT_DIR": "{{ Param.output_dir }}"
+  },
+  "outputs": [
+    {"name": "request_id", "type": "string", "description": "方舟请求 ID（同步接口，无任务可查）"},
+    {"name": "file_paths", "type": "string", "description": "落盘音频本地路径 JSON 数组"},
+    {"name": "urls", "type": "string", "description": "云端音频 URL JSON 数组（有下载时效）"},
+    {"name": "count", "type": "integer", "description": "成功落盘数量"},
+    {"name": "model", "type": "string", "description": "实际使用的模型"},
+    {"name": "elapsed_seconds", "type": "integer", "description": "耗时（秒）"}
+  ],
+  "extract": {"type": "codec-block", "maxOutputSize": 4194304},
+  "timeout": 1200,
+  "executor": {"supportedTypes": ["local"], "preferredType": "local"}
+}

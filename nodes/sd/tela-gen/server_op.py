@@ -78,7 +78,7 @@ import urllib.request
 
 # --- F1 族版本化（dev-plan §47）：算子身份 = 实现内容 ------------------------
 # OP_VERSION 由 nodes/_tools/sync-common.py 依本文件内容自动改写（幂等），禁止手改。
-OP_VERSION = "53f41e45f8eb"
+OP_VERSION = "b82b4ce6391d"
 OP_FAMILY = "tela"  # 必须等于本文件 stem（gate J 校验）
 
 
@@ -482,10 +482,15 @@ def _reserve_vram(name, need_mb):
     旧服务端没有 reserve() 时降级放行（保持向后兼容）。
     """
     try:
-        from app import ext_engines, models
-    except Exception:  # noqa: BLE001
-        return {"ok": True, "skipped": "ext_engines 不可用"}
+        from app import ext_engines
+        # ⚠️ ModelManager 单例在 app.main（不是 app.models 模块）——写成
+        # `from app import models` 会静默 ImportError、闸门被跳过（真机踩过）。
+        from app.main import models
+    except Exception as e:  # noqa: BLE001 - 旧服务端/无 torch 环境降级放行
+        print(f"[tela] reserve 不可用（放行）: {type(e).__name__}: {e}", flush=True)
+        return {"ok": True, "skipped": f"{type(e).__name__}: {e}"[:160]}
     if not hasattr(ext_engines, "reserve"):
+        print(f"[tela] 服务端无 ext_engines.reserve（旧版本），放行", flush=True)
         return {"ok": True, "skipped": "服务端无 reserve（旧版本）"}
     try:
         res = ext_engines.reserve(

@@ -28,7 +28,7 @@ import urllib.error
 import urllib.request
 
 # OP_VERSION 由 nodes/_tools/sync-common.py 依本文件内容自动改写（幂等），禁止手改。
-OP_VERSION = "a5d36ce347f7"
+OP_VERSION = "890b2c7f440e"
 OP_FAMILY = "magi2"
 
 
@@ -348,6 +348,57 @@ def _await_ready(port, timeout, proc=None):
     return None
 
 
+# ------------------------------------------------ sidecar 启动闸门（2027-01）
+def _auto_vram_need_mb(frac=0.7):
+    """vram_preset=Auto 时的保守需求估计：物理总量 × frac（拿不到 → 0=未知）。"""
+    try:
+        import torch
+        if torch.cuda.is_available():
+            _free, total = torch.cuda.mem_get_info()
+            return int(total // 1024 ** 2 * frac)
+    except Exception:  # noqa: BLE001
+        pass
+    return 0
+
+
+def _reserve_vram(name, need_mb):
+    """spawn sidecar 前预留显存：不足时 LRU 释放其它 sidecar / 淘汰无租约 torch 模型。
+
+    为什么需要（2027-01）：`_pause_torch_models` 只卸载 torch 模型，**不会释放其它
+    sidecar** —— exec 2780 实证：tela 占 7.22GiB 时 magi2 只拿到 4.08GiB 直接 OOM。
+    旧服务端没有 reserve() 时降级放行。
+    """
+    try:
+        from app import ext_engines, models
+    except Exception:  # noqa: BLE001
+        return {"ok": True, "skipped": "ext_engines 不可用"}
+    if not hasattr(ext_engines, "reserve"):
+        return {"ok": True, "skipped": "服务端无 reserve（旧版本）"}
+    try:
+        res = ext_engines.reserve(
+            name, int(need_mb or 0),
+            probe_free=lambda: models._free_bytes(),
+            evict_torch=lambda need: models.evict_for_external(need))
+    except Exception as e:  # noqa: BLE001 - 闸门故障不阻断启动
+        print(f"[magi2] reserve 异常（放行）: {e}", flush=True)
+        return {"ok": True, "skipped": str(e)[:160]}
+    print(f"[magi2] reserve {name} need={need_mb}MB -> ok={res.get('ok')} "
+          f"released={[r.get('name') for r in res.get('released', []) if r.get('ok')]} "
+          f"evicted={[e.get('key') for e in res.get('evicted', [])]} "
+          f"busy={res.get('skipped_busy')} shortfall={res.get('shortfall_mb')}MB",
+          flush=True)
+    return res
+
+
+def _cancel_reserve(name):
+    try:
+        from app import ext_engines
+        if hasattr(ext_engines, "cancel_reservation"):
+            ext_engines.cancel_reservation(name)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _ensure_server(paths, port, load_timeout):
     fp = _fingerprint(paths, port)
     port = int(port)
@@ -368,6 +419,18 @@ def _ensure_server(paths, port, load_timeout):
     if errs:
         raise RuntimeError("magi2.load: 模型资产缺失：\n- " + "\n- ".join(errs))
     _check_disk_space()
+    # 启动前显存闸门：不足时 LRU 释放其它 sidecar（tela 等）/ 淘汰无租约 torch 模型
+    _need_mb = _auto_vram_need_mb()
+    _rsv = _reserve_vram(_ext_engine_name(port), _need_mb)
+    if not _rsv.get("ok"):
+        _cancel_reserve(_ext_engine_name(port))
+        raise RuntimeError(
+            "magi2.load: 显存不足，拒绝启动 sidecar —— 需 %dMB，仍差 %sMB"
+            "（已释放 %s / 淘汰 %s / 忙碌跳过 %s）"
+            % (_need_mb, _rsv.get("shortfall_mb"),
+               [r.get("name") for r in _rsv.get("released", []) if r.get("ok")],
+               [e.get("key") for e in _rsv.get("evicted", [])],
+               _rsv.get("skipped_busy")))
     os.makedirs(os.path.dirname(LOG_FILE) or ".", exist_ok=True)
     log = open(LOG_FILE, "ab", buffering=0)
     log.write(f"\n===== magi2 serve spawn {time.strftime('%F %T')} fp={fp} =====\n".encode())
@@ -384,6 +447,7 @@ def _ensure_server(paths, port, load_timeout):
     st = _write_state(st)
     h = _await_ready(port, int(load_timeout), proc=proc)
     if h is None:
+        _cancel_reserve(_ext_engine_name(port))
         tail = _log_tail()
         alive = proc.poll() is None
         raise RuntimeError(
@@ -622,7 +686,9 @@ def register(registry):
         paths = _resolve_all(model, text_encoder, video_decoder, audio_decoder,
                              vae, tokenizer, models_dir or MAGI2_MODELS)
         st, reused, h = _ensure_server(paths, int(port), int(load_timeout))
-        _register_ext_engine(int(st["port"]), st=st)
+        # 登记声明显存（原来写死 0 → 账本对 magi2 失明，闸门算不出它要占多少）
+        _register_ext_engine(int(st["port"]), st=st,
+                             vram_mb=_auto_vram_need_mb())
         _clean_old_tmp()
         info = {"port": st["port"], "reused": reused,
                 "gpu": h.get("gpu", "?"), "version": h.get("version", "?"),

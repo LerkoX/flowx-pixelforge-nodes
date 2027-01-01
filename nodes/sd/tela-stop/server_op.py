@@ -78,7 +78,7 @@ import urllib.request
 
 # --- F1 族版本化（dev-plan §47）：算子身份 = 实现内容 ------------------------
 # OP_VERSION 由 nodes/_tools/sync-common.py 依本文件内容自动改写（幂等），禁止手改。
-OP_VERSION = "88384f7f8dce"
+OP_VERSION = "53f41e45f8eb"
 OP_FAMILY = "tela"  # 必须等于本文件 stem（gate J 校验）
 
 
@@ -460,6 +460,58 @@ def _serve_cmd(checkpoint, quant, vram_budget, lora_spec, spark,
     return cmd
 
 
+# ------------------------------------------------ sidecar 启动闸门（2027-01）
+def _auto_vram_need_mb(frac=0.7):
+    """vram_budget=auto 时的保守需求估计：物理总量 × frac（拿不到 → 0=未知）。"""
+    try:
+        import torch
+        if torch.cuda.is_available():
+            _free, total = torch.cuda.mem_get_info()
+            return int(total // 1024 ** 2 * frac)
+    except Exception:  # noqa: BLE001
+        pass
+    return 0
+
+
+def _reserve_vram(name, need_mb):
+    """spawn sidecar 前预留显存：不足时 LRU 释放其它 sidecar / 淘汰无租约 torch 模型。
+
+    为什么需要（2027-01）：`_evict_if_needed` 只挂在 torch 模型加载路径上，插件算子
+    自己 spawn sidecar 时**完全不经过 ModelManager** ⇒ tela 与 magi2 同卡互相挤占、
+    必 OOM（exec 2780 实证：tela 占 7.22GiB，magi2 只拿到 4.08GiB）。
+    旧服务端没有 reserve() 时降级放行（保持向后兼容）。
+    """
+    try:
+        from app import ext_engines, models
+    except Exception:  # noqa: BLE001
+        return {"ok": True, "skipped": "ext_engines 不可用"}
+    if not hasattr(ext_engines, "reserve"):
+        return {"ok": True, "skipped": "服务端无 reserve（旧版本）"}
+    try:
+        res = ext_engines.reserve(
+            name, int(need_mb or 0),
+            probe_free=lambda: models._free_bytes(),
+            evict_torch=lambda need: models.evict_for_external(need))
+    except Exception as e:  # noqa: BLE001 - 闸门故障不阻断启动
+        print(f"[tela] reserve 异常（放行）: {e}", flush=True)
+        return {"ok": True, "skipped": str(e)[:160]}
+    print(f"[tela] reserve {name} need={need_mb}MB -> ok={res.get('ok')} "
+          f"released={[r.get('name') for r in res.get('released', []) if r.get('ok')]} "
+          f"evicted={[e.get('key') for e in res.get('evicted', [])]} "
+          f"busy={res.get('skipped_busy')} shortfall={res.get('shortfall_mb')}MB",
+          flush=True)
+    return res
+
+
+def _cancel_reserve(name):
+    try:
+        from app import ext_engines
+        if hasattr(ext_engines, "cancel_reservation"):
+            ext_engines.cancel_reservation(name)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _ensure_server(checkpoint, quant, vram_budget, lora_spec, spark,
                    extra_flags, port, load_timeout):
     """幂等：健康且指纹一致 → 复用；否则杀旧 + spawn + 轮询 ready。"""
@@ -487,6 +539,18 @@ def _ensure_server(checkpoint, quant, vram_budget, lora_spec, spark,
             "换 port 参数或清理占用进程")
     # 启动前磁盘检查（防 spill/写盘失败后才报晦涩错误）
     _check_disk_space()
+    # 启动前显存闸门：不足时 LRU 释放其它 sidecar / 淘汰无租约 torch 模型
+    _need_mb = _parse_vram_budget_mb(vram_budget) or _auto_vram_need_mb()
+    _rsv = _reserve_vram(_ext_engine_name(port), _need_mb)
+    if not _rsv.get("ok"):
+        _cancel_reserve(_ext_engine_name(port))
+        raise RuntimeError(
+            "tela.load: 显存不足，拒绝启动 sidecar —— 需 %dMB，仍差 %sMB"
+            "（已释放 %s / 淘汰 %s / 忙碌跳过 %s）"
+            % (_need_mb, _rsv.get("shortfall_mb"),
+               [r.get("name") for r in _rsv.get("released", []) if r.get("ok")],
+               [e.get("key") for e in _rsv.get("evicted", [])],
+               _rsv.get("skipped_busy")))
     os.makedirs(os.path.dirname(LOG_FILE) or ".", exist_ok=True)
     log = open(LOG_FILE, "ab", buffering=0)
     log.write(f"\n===== tela serve spawn {time.strftime('%F %T')} "
@@ -507,6 +571,7 @@ def _ensure_server(checkpoint, quant, vram_budget, lora_spec, spark,
     st = _write_state(st)
     h = _await_ready(int(port), int(load_timeout), proc=proc)
     if h is None:
+        _cancel_reserve(_ext_engine_name(port))
         tail = _log_tail()
         alive = proc.poll() is None
         raise RuntimeError(

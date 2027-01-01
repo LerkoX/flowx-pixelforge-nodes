@@ -1,0 +1,116 @@
+{
+  "name": "wan-animate2-pose",
+  "displayName": "Wan Animate2 姿态控制",
+  "description": "Wan-Animate-2 姿态/参考强度与采样窗口编排（纯本地）：pose_strength / reference_image_strength / pose_start_percent / pose_end_percent / segment_frame_length，输出绑到 wan-animate2。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "wan",
+    "config"
+  ],
+  "icon": "🕺",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py"
+  ],
+  "parameters": [
+    {
+      "name": "pose_strength",
+      "type": "float",
+      "required": false,
+      "description": "姿态强度（0 弱化但不能完全去除）",
+      "default": "1.0"
+    },
+    {
+      "name": "reference_image_strength",
+      "type": "float",
+      "required": false,
+      "description": "参考图强度：<1 放松身份约束让 prompt 重绘；>1 防漂移",
+      "default": "1.0"
+    },
+    {
+      "name": "pose_start_percent",
+      "type": "float",
+      "required": false,
+      "description": "采样进度窗口起点（0~1）；窗口外整支跳过还加速",
+      "default": "0.0"
+    },
+    {
+      "name": "pose_end_percent",
+      "type": "float",
+      "required": false,
+      "description": "采样进度窗口终点（0~1，如 0.7 放松细节保留编排）",
+      "default": "1.0"
+    },
+    {
+      "name": "segment_frame_length",
+      "type": "integer",
+      "required": false,
+      "description": "分段帧长（Wan 契约 4k+1：81/121/161…）；长视频靠分段续接",
+      "default": "81"
+    }
+  ],
+  "env": {
+    "POSE_STRENGTH": "{{ Param.pose_strength }}",
+    "REFERENCE_IMAGE_STRENGTH": "{{ Param.reference_image_strength }}",
+    "POSE_START_PERCENT": "{{ Param.pose_start_percent }}",
+    "POSE_END_PERCENT": "{{ Param.pose_end_percent }}",
+    "SEGMENT_FRAME_LENGTH": "{{ Param.segment_frame_length }}"
+  },
+  "outputs": [
+    {
+      "name": "pose_strength",
+      "type": "float",
+      "description": "姿态强度"
+    },
+    {
+      "name": "reference_image_strength",
+      "type": "float",
+      "description": "参考图强度"
+    },
+    {
+      "name": "pose_start_percent",
+      "type": "float",
+      "description": "窗口起点"
+    },
+    {
+      "name": "pose_end_percent",
+      "type": "float",
+      "description": "窗口终点"
+    },
+    {
+      "name": "segment_frame_length",
+      "type": "integer",
+      "description": "分段帧长"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "摘要"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

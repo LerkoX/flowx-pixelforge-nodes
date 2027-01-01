@@ -1,0 +1,168 @@
+{
+  "name": "wan-animate2-composite",
+  "displayName": "Wan Animate2 输出合成",
+  "description": "Wan-Animate-2 输出端合成编排（纯本地）：把生成结果与原始背景按软遮罩合成（外扩/羽化/增益/去雾/填黑/边缘清理/反预乘），输出绑到 wan-animate2。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "wan",
+    "config"
+  ],
+  "icon": "🧬",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py"
+  ],
+  "parameters": [
+    {
+      "name": "composite",
+      "type": "integer",
+      "required": false,
+      "description": "1=输出端与原始背景按软遮罩合成（治人物外圈暗晕）",
+      "default": "0"
+    },
+    {
+      "name": "composite_expand",
+      "type": "integer",
+      "required": false,
+      "description": "软遮罩外扩像素（必须外扩不能收缩，否则原人物残影）",
+      "default": "6"
+    },
+    {
+      "name": "composite_feather",
+      "type": "integer",
+      "required": false,
+      "description": "软遮罩羽化像素",
+      "default": "20"
+    },
+    {
+      "name": "composite_gain",
+      "type": "float",
+      "required": false,
+      "description": "生成区亮度增益（匹配背景曝光）",
+      "default": "1.25"
+    },
+    {
+      "name": "composite_dehaze",
+      "type": "integer",
+      "required": false,
+      "description": "1=合成前对生成区去雾",
+      "default": "0"
+    },
+    {
+      "name": "composite_dehaze_strength",
+      "type": "float",
+      "required": false,
+      "description": "去雾强度",
+      "default": "0.95"
+    },
+    {
+      "name": "composite_fill_black",
+      "type": "float",
+      "required": false,
+      "description": "合成时纯黑填充阈值",
+      "default": "25.0"
+    },
+    {
+      "name": "composite_edge_clean",
+      "type": "integer",
+      "required": false,
+      "description": "边缘清理像素",
+      "default": "0"
+    },
+    {
+      "name": "composite_unpremul",
+      "type": "float",
+      "required": false,
+      "description": "反预乘强度",
+      "default": "0.0"
+    }
+  ],
+  "env": {
+    "COMPOSITE": "{{ Param.composite }}",
+    "COMPOSITE_EXPAND": "{{ Param.composite_expand }}",
+    "COMPOSITE_FEATHER": "{{ Param.composite_feather }}",
+    "COMPOSITE_GAIN": "{{ Param.composite_gain }}",
+    "COMPOSITE_DEHAZE": "{{ Param.composite_dehaze }}",
+    "COMPOSITE_DEHAZE_STRENGTH": "{{ Param.composite_dehaze_strength }}",
+    "COMPOSITE_FILL_BLACK": "{{ Param.composite_fill_black }}",
+    "COMPOSITE_EDGE_CLEAN": "{{ Param.composite_edge_clean }}",
+    "COMPOSITE_UNPREMUL": "{{ Param.composite_unpremul }}"
+  },
+  "outputs": [
+    {
+      "name": "composite",
+      "type": "integer",
+      "description": "启用合成"
+    },
+    {
+      "name": "composite_expand",
+      "type": "integer",
+      "description": "外扩"
+    },
+    {
+      "name": "composite_feather",
+      "type": "integer",
+      "description": "羽化"
+    },
+    {
+      "name": "composite_gain",
+      "type": "float",
+      "description": "增益"
+    },
+    {
+      "name": "composite_dehaze",
+      "type": "integer",
+      "description": "去雾"
+    },
+    {
+      "name": "composite_dehaze_strength",
+      "type": "float",
+      "description": "去雾强度"
+    },
+    {
+      "name": "composite_fill_black",
+      "type": "float",
+      "description": "填黑阈值"
+    },
+    {
+      "name": "composite_edge_clean",
+      "type": "integer",
+      "description": "边缘清理"
+    },
+    {
+      "name": "composite_unpremul",
+      "type": "float",
+      "description": "反预乘"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "摘要"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

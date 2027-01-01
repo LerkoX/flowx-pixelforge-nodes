@@ -1,0 +1,129 @@
+{
+  "name": "tela-longvideo",
+  "displayName": "tela 长视频/续接",
+  "description": "tela 长视频编排（纯本地）：时间窗（window_frames/window_overlap/window_blend）、续接（extend_video/extend_spec）、配音（dub_video）三选一，校验帧数契约与互斥，输出绑到 tela-gen。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "tela",
+    "config"
+  ],
+  "icon": "🎞️",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py"
+  ],
+  "parameters": [
+    {
+      "name": "window_frames",
+      "type": "integer",
+      "required": false,
+      "description": "长视频时间窗长度（如 141；0=单次全景）——60s+ 长视频用，显存恒定",
+      "default": "0"
+    },
+    {
+      "name": "window_overlap",
+      "type": "integer",
+      "required": false,
+      "description": "窗口重叠帧数（如 39）",
+      "default": "0"
+    },
+    {
+      "name": "window_blend",
+      "type": "string",
+      "required": false,
+      "description": "接缝混合：auto/average（引导 V2V）/pin（无引导钉历史）",
+      "default": ""
+    },
+    {
+      "name": "extend_video",
+      "type": "string",
+      "required": false,
+      "description": "续接源视频对象 ID（LoadVideo.video，对应 --extend <clip>）：无缝续接视频+音频；需 ≥5 帧视频",
+      "default": ""
+    },
+    {
+      "name": "extend_spec",
+      "type": "string",
+      "required": false,
+      "description": "--extend 修饰符（冒号分隔）：如 '39'（最多锚 39 帧）、'at=-22'、'soft'、'no-audio'",
+      "default": ""
+    },
+    {
+      "name": "dub_video",
+      "type": "string",
+      "required": false,
+      "description": "待配音视频对象 ID（--dub）：锁 100% 源视频 latent、只生成同步音轨并 -c:v copy 无损重封装",
+      "default": ""
+    }
+  ],
+  "env": {
+    "WINDOW_FRAMES": "{{ Param.window_frames }}",
+    "WINDOW_OVERLAP": "{{ Param.window_overlap }}",
+    "WINDOW_BLEND": "{{ Param.window_blend }}",
+    "EXTEND_VIDEO": "{{ Param.extend_video }}",
+    "EXTEND_SPEC": "{{ Param.extend_spec }}",
+    "DUB_VIDEO": "{{ Param.dub_video }}"
+  },
+  "outputs": [
+    {
+      "name": "window_frames",
+      "type": "integer",
+      "description": "时间窗长度"
+    },
+    {
+      "name": "window_overlap",
+      "type": "integer",
+      "description": "窗口重叠帧"
+    },
+    {
+      "name": "window_blend",
+      "type": "string",
+      "description": "接缝混合"
+    },
+    {
+      "name": "extend_video",
+      "type": "string",
+      "description": "续接源视频对象 id"
+    },
+    {
+      "name": "extend_spec",
+      "type": "string",
+      "description": "续接修饰"
+    },
+    {
+      "name": "dub_video",
+      "type": "string",
+      "description": "待配音视频对象 id"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "摘要"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

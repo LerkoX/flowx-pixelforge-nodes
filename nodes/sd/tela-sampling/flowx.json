@@ -1,0 +1,142 @@
+{
+  "name": "tela-sampling",
+  "displayName": "tela 采样参数",
+  "description": "tela 采样编排（纯本地）：sampler / steps / cfg / shift / seed / audio_mode / crf，校验取值域与组合，输出绑到 tela-gen。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "tela",
+    "config"
+  ],
+  "icon": "🎲",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py"
+  ],
+  "parameters": [
+    {
+      "name": "sampler",
+      "type": "string",
+      "required": false,
+      "description": "lcm（默认，6 步蒸馏）| euler | piflow（pi-H3 适配器）",
+      "default": "lcm"
+    },
+    {
+      "name": "steps",
+      "type": "integer",
+      "required": false,
+      "description": "步数：0=调度表默认长度（lcm 默认 6 步）；euler 常配 9 步",
+      "default": "0"
+    },
+    {
+      "name": "cfg",
+      "type": "float",
+      "required": false,
+      "description": "CFG 强度：1.0=无 CFG（蒸馏模型默认）；>1.0 需配 prompt_neg",
+      "default": "1.0"
+    },
+    {
+      "name": "shift",
+      "type": "string",
+      "required": false,
+      "description": "双时钟流偏移 V/A（空=引擎默认 12/3；LightX2V 8 步用 6/3）",
+      "default": ""
+    },
+    {
+      "name": "seed",
+      "type": "integer",
+      "required": false,
+      "description": "随机种子（-1=随机）",
+      "default": "-1"
+    },
+    {
+      "name": "audio_mode",
+      "type": "string",
+      "required": false,
+      "description": "forced（有音频参考）| generate（无参考自行生成）| none（静音）；空=跟随 guide 有无",
+      "default": ""
+    },
+    {
+      "name": "crf",
+      "type": "integer",
+      "required": false,
+      "description": "H.264 CRF（0 无损 ~51 低质量）",
+      "default": "16"
+    }
+  ],
+  "env": {
+    "SAMPLER": "{{ Param.sampler }}",
+    "STEPS": "{{ Param.steps }}",
+    "CFG": "{{ Param.cfg }}",
+    "SHIFT": "{{ Param.shift }}",
+    "SEED": "{{ Param.seed }}",
+    "AUDIO_MODE": "{{ Param.audio_mode }}",
+    "CRF": "{{ Param.crf }}"
+  },
+  "outputs": [
+    {
+      "name": "sampler",
+      "type": "string",
+      "description": "采样器"
+    },
+    {
+      "name": "steps",
+      "type": "integer",
+      "description": "步数"
+    },
+    {
+      "name": "cfg",
+      "type": "float",
+      "description": "CFG"
+    },
+    {
+      "name": "shift",
+      "type": "string",
+      "description": "流偏移"
+    },
+    {
+      "name": "seed",
+      "type": "integer",
+      "description": "种子"
+    },
+    {
+      "name": "audio_mode",
+      "type": "string",
+      "description": "音频模式"
+    },
+    {
+      "name": "crf",
+      "type": "integer",
+      "description": "CRF"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "摘要"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

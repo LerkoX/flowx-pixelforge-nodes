@@ -1,0 +1,116 @@
+{
+  "name": "tela-control",
+  "displayName": "tela 控制与引导",
+  "description": "tela 控制与引导编排（纯本地）：ControlNet（control_video/control_image/controlnet）、可组合 guidance、SLG 跳层引导，校验依赖与互斥，输出绑到 tela-gen。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "tela",
+    "config"
+  ],
+  "icon": "🕹️",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py"
+  ],
+  "parameters": [
+    {
+      "name": "control_video",
+      "type": "string",
+      "required": false,
+      "description": "ControlNet 控制视频对象 ID（depth/pose/canny 预处理视频）；需同时给 controlnet",
+      "default": ""
+    },
+    {
+      "name": "control_image",
+      "type": "string",
+      "required": false,
+      "description": "ControlNet 控制图片对象 ID（静图结构控制，整段保持）；需同时给 controlnet；与 control_video 二选一",
+      "default": ""
+    },
+    {
+      "name": "controlnet",
+      "type": "string",
+      "required": false,
+      "description": "Fun ControlNet-Union v2 规格 <文件名>[:strength[:start[:end]]]（默认 1.0:0.0:1.0）",
+      "default": ""
+    },
+    {
+      "name": "guidance",
+      "type": "string",
+      "required": false,
+      "description": "可组合 guidance（undistilled base H3，需 cfg>1.0 且不能 window）：zero-star[:zero-init] / apg[:eta[:norm_thresh[:momentum]]] / tcfg",
+      "default": ""
+    },
+    {
+      "name": "slg",
+      "type": "string",
+      "required": false,
+      "description": "SLG 跳层引导 <blocks>[:scale=<f>][:range=<a..b>][:rescale=<f>]；off/none 关闭",
+      "default": ""
+    }
+  ],
+  "env": {
+    "CONTROL_VIDEO": "{{ Param.control_video }}",
+    "CONTROL_IMAGE": "{{ Param.control_image }}",
+    "CONTROLNET": "{{ Param.controlnet }}",
+    "GUIDANCE": "{{ Param.guidance }}",
+    "SLG": "{{ Param.slg }}"
+  },
+  "outputs": [
+    {
+      "name": "control_video",
+      "type": "string",
+      "description": "控制视频对象 id"
+    },
+    {
+      "name": "control_image",
+      "type": "string",
+      "description": "控制图片对象 id"
+    },
+    {
+      "name": "controlnet",
+      "type": "string",
+      "description": "ControlNet 规格"
+    },
+    {
+      "name": "guidance",
+      "type": "string",
+      "description": "guidance"
+    },
+    {
+      "name": "slg",
+      "type": "string",
+      "description": "SLG"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "摘要"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

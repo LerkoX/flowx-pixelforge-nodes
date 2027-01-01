@@ -1,0 +1,191 @@
+{
+  "name": "seedance-advanced",
+  "displayName": "Seedance 高级参数",
+  "description": "Seedance 高级参数编排（纯本地）：草稿（draft/draft_task_id）、优先级、任务过期、回调、安全标识、水印、音轨、末帧返回、输出格式；按 2.5/2.6 新 API 能力校验，输出绑到 seedance-video-generate。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "seedance",
+    "ark",
+    "config"
+  ],
+  "icon": "⚙️",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "ark_api.py"
+  ],
+  "parameters": [
+    {
+      "name": "model",
+      "type": "string",
+      "required": false,
+      "description": "模型（决定是否支持 2.5/2.6 新参数）",
+      "default": "doubao-seedance-2-6-261215"
+    },
+    {
+      "name": "draft",
+      "type": "integer",
+      "required": false,
+      "description": "1=草稿（低成本预览）；0=正式",
+      "default": "0"
+    },
+    {
+      "name": "draft_task_id",
+      "type": "string",
+      "required": false,
+      "description": "续跑草稿任务 ID（给了它 prompt 可留空）",
+      "default": ""
+    },
+    {
+      "name": "generate_audio",
+      "type": "integer",
+      "required": false,
+      "description": "1=生成音轨 / 0=不生成 / -1=不传（云端默认）",
+      "default": "-1"
+    },
+    {
+      "name": "watermark",
+      "type": "integer",
+      "required": false,
+      "description": "1=加水印 / 0=不加 / -1=不传",
+      "default": "-1"
+    },
+    {
+      "name": "return_last_frame",
+      "type": "integer",
+      "required": false,
+      "description": "1=任务结果附带末帧图（2.5/2.6 新 API）",
+      "default": "0"
+    },
+    {
+      "name": "output_format",
+      "type": "string",
+      "required": false,
+      "description": "mp4 / mov（2.5/2.6 新 API）",
+      "default": ""
+    },
+    {
+      "name": "priority",
+      "type": "string",
+      "required": false,
+      "description": "任务优先级（云端枚举）",
+      "default": ""
+    },
+    {
+      "name": "execution_expires_after",
+      "type": "string",
+      "required": false,
+      "description": "任务过期时间（云端枚举/秒数）",
+      "default": ""
+    },
+    {
+      "name": "callback_url",
+      "type": "string",
+      "required": false,
+      "description": "任务终态回调地址",
+      "default": ""
+    },
+    {
+      "name": "safety_identifier",
+      "type": "string",
+      "required": false,
+      "description": "内容安全标识",
+      "default": ""
+    }
+  ],
+  "env": {
+    "MODEL": "{{ Param.model }}",
+    "DRAFT": "{{ Param.draft }}",
+    "DRAFT_TASK_ID": "{{ Param.draft_task_id }}",
+    "GENERATE_AUDIO": "{{ Param.generate_audio }}",
+    "WATERMARK": "{{ Param.watermark }}",
+    "RETURN_LAST_FRAME": "{{ Param.return_last_frame }}",
+    "OUTPUT_FORMAT": "{{ Param.output_format }}",
+    "PRIORITY": "{{ Param.priority }}",
+    "EXECUTION_EXPIRES_AFTER": "{{ Param.execution_expires_after }}",
+    "CALLBACK_URL": "{{ Param.callback_url }}",
+    "SAFETY_IDENTIFIER": "{{ Param.safety_identifier }}"
+  },
+  "outputs": [
+    {
+      "name": "draft",
+      "type": "integer",
+      "description": "草稿模式"
+    },
+    {
+      "name": "draft_task_id",
+      "type": "string",
+      "description": "草稿任务 ID"
+    },
+    {
+      "name": "generate_audio",
+      "type": "integer",
+      "description": "生成音轨"
+    },
+    {
+      "name": "watermark",
+      "type": "integer",
+      "description": "水印"
+    },
+    {
+      "name": "return_last_frame",
+      "type": "integer",
+      "description": "返回末帧"
+    },
+    {
+      "name": "output_format",
+      "type": "string",
+      "description": "输出格式"
+    },
+    {
+      "name": "priority",
+      "type": "string",
+      "description": "优先级"
+    },
+    {
+      "name": "execution_expires_after",
+      "type": "string",
+      "description": "任务过期"
+    },
+    {
+      "name": "callback_url",
+      "type": "string",
+      "description": "回调 URL"
+    },
+    {
+      "name": "safety_identifier",
+      "type": "string",
+      "description": "安全标识"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "摘要"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

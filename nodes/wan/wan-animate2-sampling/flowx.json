@@ -1,0 +1,168 @@
+{
+  "name": "wan-animate2-sampling",
+  "displayName": "Wan Animate2 采样",
+  "description": "Wan-Animate-2 采样编排（纯本地）：width / height / fps / steps / guidance_scale / seed / scheduler / flow_shift / fbc_threshold，校验画幅与帧率契约，输出绑到 wan-animate2。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "wan",
+    "config"
+  ],
+  "icon": "🎲",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py"
+  ],
+  "parameters": [
+    {
+      "name": "width",
+      "type": "integer",
+      "required": false,
+      "description": "输出宽（0=跟随 pose_video 画幅）",
+      "default": "0"
+    },
+    {
+      "name": "height",
+      "type": "integer",
+      "required": false,
+      "description": "输出高（0=跟随 pose_video 画幅）",
+      "default": "0"
+    },
+    {
+      "name": "fps",
+      "type": "integer",
+      "required": false,
+      "description": "输出帧率（0=自动跟随 pose_video）",
+      "default": "0"
+    },
+    {
+      "name": "steps",
+      "type": "integer",
+      "required": false,
+      "description": "采样步数",
+      "default": "20"
+    },
+    {
+      "name": "guidance_scale",
+      "type": "float",
+      "required": false,
+      "description": "CFG 强度（Wan 有 CFG；>1 时负向提示词生效）",
+      "default": "1.0"
+    },
+    {
+      "name": "seed",
+      "type": "integer",
+      "required": false,
+      "description": "随机种子",
+      "default": "-1"
+    },
+    {
+      "name": "scheduler",
+      "type": "string",
+      "required": false,
+      "description": "调度器名（空=按模型默认）",
+      "default": ""
+    },
+    {
+      "name": "flow_shift",
+      "type": "float",
+      "required": false,
+      "description": "flow-matching 偏移（480p 常 3.0、720p 5.0）",
+      "default": "3.0"
+    },
+    {
+      "name": "fbc_threshold",
+      "type": "float",
+      "required": false,
+      "description": "帧间一致性阈值（0=不传）",
+      "default": "0.0"
+    }
+  ],
+  "env": {
+    "WIDTH": "{{ Param.width }}",
+    "HEIGHT": "{{ Param.height }}",
+    "FPS": "{{ Param.fps }}",
+    "STEPS": "{{ Param.steps }}",
+    "GUIDANCE_SCALE": "{{ Param.guidance_scale }}",
+    "SEED": "{{ Param.seed }}",
+    "SCHEDULER": "{{ Param.scheduler }}",
+    "FLOW_SHIFT": "{{ Param.flow_shift }}",
+    "FBC_THRESHOLD": "{{ Param.fbc_threshold }}"
+  },
+  "outputs": [
+    {
+      "name": "width",
+      "type": "integer",
+      "description": "宽"
+    },
+    {
+      "name": "height",
+      "type": "integer",
+      "description": "高"
+    },
+    {
+      "name": "fps",
+      "type": "integer",
+      "description": "帧率"
+    },
+    {
+      "name": "steps",
+      "type": "integer",
+      "description": "步数"
+    },
+    {
+      "name": "guidance_scale",
+      "type": "float",
+      "description": "CFG"
+    },
+    {
+      "name": "seed",
+      "type": "integer",
+      "description": "种子"
+    },
+    {
+      "name": "scheduler",
+      "type": "string",
+      "description": "调度器"
+    },
+    {
+      "name": "flow_shift",
+      "type": "float",
+      "description": "flow_shift"
+    },
+    {
+      "name": "fbc_threshold",
+      "type": "float",
+      "description": "fbc 阈值"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "摘要"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

@@ -3,6 +3,10 @@
 算子 tela.edit：video 底片走 /v1/videos（异步 + progress），image 底片走
 /v1/images/edits（同步）。遮罩白=重绘 / 黑=锁定；facefix=1 走内置裁脸放大
 重绘贴回。本节点透传参数并把对象引用转成服务端对象引用。
+
+**1.1.0 起只做「提交 + 轮询 + 取结果」**：提示词/规格/采样/遮罩参数/参考
+全部由上游编排节点提供（tela-prompt / tela-size / tela-sampling /
+tela-edit-mask / tela-edit-refs / tela-upscale），核心参数不再内置默认值。
 """
 import time
 
@@ -17,33 +21,51 @@ def _opt(p):
     return v
 
 
+def _require(name, source, cast=str):
+    """必填参数：1.1.0 起不再内置默认值，缺失即点名该接哪个编排节点。"""
+    v = param(name, "")
+    if v is None or (isinstance(v, str) and not v.strip()):
+        raise SystemExit(
+            "[error] tela-edit: 缺少参数 %s —— 请接 %s 节点（1.1.0 起不再内置默认值）"
+            % (name, source))
+    try:
+        return cast(v)
+    except (TypeError, ValueError):
+        raise SystemExit("[error] tela-edit: 参数 %s=%r 类型不合法（应为 %s）"
+                         % (name, v, cast.__name__))
+
+
 def main():
     url = param("service_url").rstrip("/")
     tok = token()
     ensure_plugin(url, "tela.edit", tok=tok)
 
     inputs = {
-        "prompt": param("prompt", ""),
-        "prompt_neg": param("prompt_neg", ""),
-        "denoise": param("denoise", 1.0, float),
-        "size": param("size", ""),
-        "frames": param("frames", 0, int),
-        "seed": param("seed", -1, int),
-        "facefix": param("facefix", 0, int),
-        "mask_invert": param("mask_invert", 0, int),
-        "mask_grow": param("mask_grow", 0, int),
-        "mask_feather": param("mask_feather", 0, int),
-        "cfg": param("cfg", 1.0, float),
-        "ref_mp": param("ref_mp", 0.92, float),
-        "crf": param("crf", 16, int),
+        "prompt": _require("prompt", "tela-prompt"),
+        "denoise": _require("denoise", "tela-edit-mask", float),
+        "size": _require("size", "tela-size"),
+        "frames": _require("frames", "tela-size", int),
+        "seed": _require("seed", "tela-sampling", int),
+        "sampler": _require("sampler", "tela-sampling"),
+        "steps": _require("steps", "tela-sampling", int),
+        "cfg": _require("cfg", "tela-sampling", float),
+        "crf": _require("crf", "tela-sampling", int),
+        "facefix": _require("facefix", "tela-edit-mask", int),
+        "mask_invert": _require("mask_invert", "tela-edit-mask", int),
+        "mask_grow": _require("mask_grow", "tela-edit-mask", int),
+        "mask_feather": _require("mask_feather", "tela-edit-mask", int),
+        "diff_diffusion": _require("diff_diffusion", "tela-edit-mask", str),
+        "ref_mp": _require("ref_mp", "tela-edit-refs", float),
         "render_timeout": param("render_timeout", 3600, int),
     }
+    _neg = _opt("prompt_neg")
+    if _neg is not None:
+        inputs["prompt_neg"] = _neg
     for key in ("video", "image", "mask_video", "mask_image", "ref_image"):
         v = _opt(key)
         if v is not None:
             inputs[key] = ref(v)
-    for key, cast in (("diff_diffusion", str), ("audio_mode", str),
-                      ("sampler", str), ("steps", int), ("shift", str),
+    for key, cast in (("audio_mode", str), ("shift", str),
                       ("refmod", str), ("upscaler", str),
                       ("extra_options", str)):
         v = _opt(key)

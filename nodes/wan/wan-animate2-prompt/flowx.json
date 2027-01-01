@@ -1,0 +1,102 @@
+{
+  "name": "wan-animate2-prompt",
+  "displayName": "Wan Animate2 提示词",
+  "description": "Wan-Animate-2 提示词编排（纯本地）：prompt / negative_prompt（Wan 有 CFG，负向必填建议）+ 预计算文本向量路径，输出绑到 wan-animate2。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "wan",
+    "config"
+  ],
+  "icon": "✍️",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py"
+  ],
+  "parameters": [
+    {
+      "name": "prompt",
+      "type": "string",
+      "required": true,
+      "description": "描述角色外观/服装/环境（动作由骨架驱动，不必写）"
+    },
+    {
+      "name": "negative_prompt",
+      "type": "string",
+      "required": false,
+      "description": "负向提示词（Wan 有 CFG，guidance_scale>1 时生效）",
+      "default": ""
+    },
+    {
+      "name": "prompt_embeds_path",
+      "type": "string",
+      "required": false,
+      "description": "预计算文本向量文件路径（给了它替代 prompt 编码）",
+      "default": ""
+    },
+    {
+      "name": "negative_embeds_path",
+      "type": "string",
+      "required": false,
+      "description": "预计算负向文本向量文件路径",
+      "default": ""
+    }
+  ],
+  "env": {
+    "PROMPT": "{{ Param.prompt }}",
+    "NEGATIVE_PROMPT": "{{ Param.negative_prompt }}",
+    "PROMPT_EMBEDS_PATH": "{{ Param.prompt_embeds_path }}",
+    "NEGATIVE_EMBEDS_PATH": "{{ Param.negative_embeds_path }}"
+  },
+  "outputs": [
+    {
+      "name": "prompt",
+      "type": "string",
+      "description": "正向提示词"
+    },
+    {
+      "name": "negative_prompt",
+      "type": "string",
+      "description": "负向提示词"
+    },
+    {
+      "name": "prompt_embeds_path",
+      "type": "string",
+      "description": "预计算正向向量"
+    },
+    {
+      "name": "negative_embeds_path",
+      "type": "string",
+      "description": "预计算负向向量"
+    },
+    {
+      "name": "length",
+      "type": "integer",
+      "description": "正向字符数"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

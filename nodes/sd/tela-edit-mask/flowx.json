@@ -1,0 +1,129 @@
+{
+  "name": "tela-edit-mask",
+  "displayName": "tela 遮罩参数",
+  "description": "tela 局部重绘遮罩参数编排（纯本地）：mask_invert / mask_grow / mask_feather / diff_diffusion / facefix，输出绑到 tela-edit。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "tela",
+    "config"
+  ],
+  "icon": "🎭",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py"
+  ],
+  "parameters": [
+    {
+      "name": "denoise",
+      "type": "float",
+      "required": false,
+      "default": "1.0",
+      "description": "重绘强度（0~1）：1.0=遮罩内完全重绘；<1 保留部分原内容"
+    },
+    {
+      "name": "mask_invert",
+      "type": "integer",
+      "required": false,
+      "description": "1=反转遮罩（白=保留区）",
+      "default": "0"
+    },
+    {
+      "name": "mask_grow",
+      "type": "integer",
+      "required": false,
+      "description": "遮罩外扩像素",
+      "default": "0"
+    },
+    {
+      "name": "mask_feather",
+      "type": "integer",
+      "required": false,
+      "description": "遮罩羽化像素",
+      "default": "0"
+    },
+    {
+      "name": "diff_diffusion",
+      "type": "float",
+      "required": false,
+      "description": "差异扩散强度（0=关）",
+      "default": "0"
+    },
+    {
+      "name": "facefix",
+      "type": "integer",
+      "required": false,
+      "description": "1=启用脸部修复（配合 refmod 身份参考）",
+      "default": "0"
+    }
+  ],
+  "env": {
+    "MASK_INVERT": "{{ Param.mask_invert }}",
+    "MASK_GROW": "{{ Param.mask_grow }}",
+    "MASK_FEATHER": "{{ Param.mask_feather }}",
+    "DIFF_DIFFUSION": "{{ Param.diff_diffusion }}",
+    "FACEFIX": "{{ Param.facefix }}",
+    "DENOISE": "{{ Param.denoise }}"
+  },
+  "outputs": [
+    {
+      "name": "denoise",
+      "type": "float",
+      "description": "重绘强度（接 tela-edit.denoise）"
+    },
+    {
+      "name": "mask_invert",
+      "type": "integer",
+      "description": "反转遮罩"
+    },
+    {
+      "name": "mask_grow",
+      "type": "integer",
+      "description": "外扩"
+    },
+    {
+      "name": "mask_feather",
+      "type": "integer",
+      "description": "羽化"
+    },
+    {
+      "name": "diff_diffusion",
+      "type": "float",
+      "description": "差异扩散"
+    },
+    {
+      "name": "facefix",
+      "type": "integer",
+      "description": "修脸"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "摘要"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

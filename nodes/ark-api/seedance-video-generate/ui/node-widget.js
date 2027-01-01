@@ -4044,49 +4044,17 @@ createNodeWidget.createVideoScrubber = createVideoScrubber
 
 // ---- 节点专属定义（widget-def.js，由 build-widget.py 拼接，请勿直接编辑本文件）----
 const WIDGET_SPEC = {
-  icon: '🎞️',
+  icon: '🎬',
   title: 'Seedance 视频生成（火山方舟）',
   fields: [
-    { key: 'prompt', label: '提示词（中文 ≤500 字 / 英文 ≤1000 词）', kind: 'textarea', placeholder: '描述画面、动作、镜头…对话放双引号内有助音频生成' },
-    { key: 'model', label: '模型', kind: 'select', default: 'doubao-seedance-2-6-261215', options: [
-      'doubao-seedance-2-6-261215', 'doubao-seedance-2-6-flash-261215',
-      'doubao-seedance-2-5-260628', 'doubao-seedance-2-5-flash-261115',
-      'doubao-seedance-2-0-260128', 'doubao-seedance-2-0-fast-260128',
-      'doubao-seedance-2-0-mini-260615'] },
-    { key: 'wait_mode', label: '等待模式', kind: 'select', options: ['submit_wait', 'submit_only'], default: 'submit_wait' },
-    { key: 'first_frame', label: '首帧图（本地 / URL / asset://）', kind: 'file', accept: 'image/*', mono: true, placeholder: '~/flowx-input/xxx.png' },
-    { key: 'last_frame', label: '尾帧图（首尾帧模式）', kind: 'file', accept: 'image/*', mono: true, placeholder: '留空=不做首尾帧' },
-    { key: 'ref_images', label: '参考图列表（与首尾帧互斥）', kind: 'files', accept: 'image/*' },
-    { key: 'ref_videos', label: '参考视频（每行一个，**仅公网 URL / asset://**）', kind: 'textarea', placeholder: 'https://example.com/a.mp4\nasset://xxxx' },
-    { key: 'ref_audio', label: '参考音频列表', kind: 'files', accept: 'audio/*' },
-    { key: 'ratio', label: '宽高比', kind: 'select', default: '(默认)', options: ['(默认)', '16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive'] },
-    { key: 'duration', label: '时长（秒；-1=智能；2.5/2.6: 4~30，2.0: 4~15）', kind: 'text', mono: true, placeholder: '留空用默认' },
-    { key: 'resolution', label: '分辨率', kind: 'select', default: '(默认)', options: ['(默认)', '480p', '720p', '1080p', '4k'] },
-    { key: 'generate_audio', label: '同步音频', kind: 'select', default: '(不传)', options: ['(不传)', 'true', 'false'] },
-    { key: 'watermark', label: '水印', kind: 'select', default: '(不传)', options: ['(不传)', 'true', 'false'] },
-    { key: 'task_type', label: '全模态子任务类型（仅 2.5/2.6）', kind: 'select', default: '(不传)', options: ['(不传)', 'auto', 'reference', 'edit', 'extend'] },
-    { key: 'output_format', label: '输出格式（仅 2.5/2.6）', kind: 'select', default: '(不传)', options: ['(不传)', 'mp4', 'mov'] },
-    { key: 'return_last_frame', label: '返回尾帧（可接下一段首帧）', kind: 'select', default: 'false', options: ['false', 'true'] },
-    { key: 'draft', label: '样片模式（仅 2.5，仅 480p）', kind: 'select', default: 'false', options: ['false', 'true'] },
-    { key: 'draft_task_id', label: '样片任务 ID（样片→正式）', kind: 'text', mono: true, advanced: true },
-    { key: 'priority', label: '队列优先级 0~9', kind: 'text', mono: true, advanced: true },
-    { key: 'execution_expires_after', label: '任务超时阈值（秒，3600~259200）', kind: 'text', mono: true, advanced: true },
-    { key: 'callback_url', label: '回调地址（留空用轮询）', kind: 'text', mono: true, advanced: true },
-    { key: 'safety_identifier', label: '终端用户标识（风控）', kind: 'text', mono: true, advanced: true },
-    { key: 'poll_interval', label: '轮询间隔（秒，≥10）', kind: 'text', mono: true, default: '10', advanced: true },
-    { key: 'timeout', label: '等待超时（秒）', kind: 'text', mono: true, default: '1800', advanced: true },
-    { key: 'cancel_on_abort', label: '终止时尽量取消云端任务', kind: 'select', default: 'true', options: ['true', 'false'], advanced: true },
-    { key: 'base_url', label: 'API 基地址', kind: 'text', mono: true, advanced: true },
-    { key: 'api_key', label: 'API key（留空回退 env ARK_API_KEY）', kind: 'text', mono: true, advanced: true },
-    { key: 'filename_prefix', label: '文件名前缀', kind: 'text', mono: true, default: 'seedance', advanced: true },
-    { key: 'output_dir', label: '落盘目录', kind: 'text', mono: true, default: '~/flowx-output', advanced: true },
+    {"key": "first_frame", "label": "首帧（接 seedance-refs.first_frame）", "kind": "text", "mono": true},
+    {"key": "last_frame", "label": "尾帧（接 seedance-refs.last_frame）", "kind": "text", "mono": true},
+    {"key": "ref_images", "label": "参考图（接 seedance-refs.ref_images）", "kind": "text", "mono": true},
+    {"key": "ref_videos", "label": "参考视频（接 seedance-refs.ref_videos）", "kind": "text", "mono": true},
+    {"key": "ref_audio", "label": "参考音频（接 seedance-refs.ref_audio）", "kind": "text", "mono": true},
   ],
   mediaVideoOutput: 'file_path',
-  note: '异步任务：提交 → 轮询 → 下载落盘（视频 URL 24h 有效、2.5/2.6 下载上限 100 次）。'
-    + '① 首帧 / 首尾帧 / 全模态参考 三种场景互斥；② 参考视频只能填公网 URL 或 asset://（本地文件会被拒绝）；'
-    + '③ 无 seed 参数；④ 2.0+ 不支持直接上传含真人人脸的参考图/视频（平台肖像条款）。'
-    + '终止执行时默认尽量取消：仍排队则 DELETE，已 running 无法取消 → task_id 会保留并写入 <output_dir>/.ark_tasks.jsonl，'
-    + '可用 ark-task-query 取回。未开通模型会报 ModelNotOpen（先用 ark-account 自检）。',
+  note: "1.1.0 只做提交+轮询+落盘：prompt / 规格 / 参考 / 凭证 / 高级参数全部由上游编排节点绑定，核心参数无默认值。",
 }
 
 export default createNodeWidget(WIDGET_SPEC)

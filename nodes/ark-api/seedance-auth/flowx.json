@@ -1,0 +1,165 @@
+{
+  "name": "seedance-auth",
+  "displayName": "Seedance 凭证与执行",
+  "description": "Seedance 凭证与执行设置（纯本地）：api_key / base_url / model / wait_mode / 轮询 / 超时 / 终止取消 / 落盘目录，多流水线共用；key 不打印。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "seedance",
+    "ark",
+    "config"
+  ],
+  "icon": "🔑",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "ark_api.py"
+  ],
+  "parameters": [
+    {
+      "name": "api_key",
+      "type": "string",
+      "required": false,
+      "description": "火山方舟 API key；留空回退执行机环境变量 ARK_API_KEY",
+      "default": ""
+    },
+    {
+      "name": "base_url",
+      "type": "string",
+      "required": false,
+      "description": "API 基地址（留空=https://ark.cn-beijing.volces.com/api/v3）",
+      "default": ""
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "required": false,
+      "description": "Seedance 模型（决定能力表与计费）",
+      "default": "doubao-seedance-2-6-261215"
+    },
+    {
+      "name": "wait_mode",
+      "type": "string",
+      "required": false,
+      "description": "submit_wait=提交并轮询到终态落盘；submit_only=仅提交返回 task_id（配合 ark-task-query）",
+      "default": "submit_wait"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "required": false,
+      "description": "轮询间隔秒",
+      "default": "10"
+    },
+    {
+      "name": "timeout",
+      "type": "integer",
+      "required": false,
+      "description": "等待终态超时秒",
+      "default": "1800"
+    },
+    {
+      "name": "cancel_on_abort",
+      "type": "integer",
+      "required": false,
+      "description": "1=终止瞬间若任务仍 queued 则 DELETE 取消（省钱）；0=保留",
+      "default": "1"
+    },
+    {
+      "name": "filename_prefix",
+      "type": "string",
+      "required": false,
+      "description": "产物文件名前缀",
+      "default": "seedance"
+    },
+    {
+      "name": "output_dir",
+      "type": "string",
+      "required": false,
+      "description": "落盘目录（须在 Studio 媒体白名单内；不存在自动创建）",
+      "default": "~/flowx-output"
+    }
+  ],
+  "env": {
+    "API_KEY": "{{ Param.api_key }}",
+    "BASE_URL": "{{ Param.base_url }}",
+    "MODEL": "{{ Param.model }}",
+    "WAIT_MODE": "{{ Param.wait_mode }}",
+    "POLL_INTERVAL": "{{ Param.poll_interval }}",
+    "TIMEOUT": "{{ Param.timeout }}",
+    "CANCEL_ON_ABORT": "{{ Param.cancel_on_abort }}",
+    "FILENAME_PREFIX": "{{ Param.filename_prefix }}",
+    "OUTPUT_DIR": "{{ Param.output_dir }}"
+  },
+  "outputs": [
+    {
+      "name": "api_key",
+      "type": "string",
+      "description": "API key"
+    },
+    {
+      "name": "base_url",
+      "type": "string",
+      "description": "API 基地址"
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "description": "模型"
+    },
+    {
+      "name": "wait_mode",
+      "type": "string",
+      "description": "执行方式"
+    },
+    {
+      "name": "poll_interval",
+      "type": "integer",
+      "description": "轮询间隔"
+    },
+    {
+      "name": "timeout",
+      "type": "integer",
+      "description": "超时"
+    },
+    {
+      "name": "cancel_on_abort",
+      "type": "integer",
+      "description": "终止取消"
+    },
+    {
+      "name": "filename_prefix",
+      "type": "string",
+      "description": "文件名前缀"
+    },
+    {
+      "name": "output_dir",
+      "type": "string",
+      "description": "落盘目录"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

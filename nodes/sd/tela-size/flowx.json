@@ -1,0 +1,77 @@
+{
+  "name": "tela-size",
+  "displayName": "tela 画面规格",
+  "description": "tela 画面规格编排（纯本地）：size（WxH 须 32 倍数，或 Xmp）+ frames（17n+5 或 0=自动），校验时长与帧数契约，输出绑到 tela-gen.size / tela-gen.frames。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "tela",
+    "config"
+  ],
+  "icon": "📐",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py"
+  ],
+  "parameters": [
+    {
+      "name": "size",
+      "type": "string",
+      "required": false,
+      "description": "输出分辨率：WxH（32 倍数，如 1280x704）或 Xmp（如 0.92mp/4mp/16mp）；留空=跟随 guide 画幅",
+      "default": "0.92mp"
+    },
+    {
+      "name": "frames",
+      "type": "integer",
+      "required": false,
+      "description": "帧数：0=自动（图像输入→1 帧静图 / guide→跟随长度）；视频须 17k+5（73/124/209/243/362…）",
+      "default": "0"
+    }
+  ],
+  "env": {
+    "SIZE": "{{ Param.size }}",
+    "FRAMES": "{{ Param.frames }}"
+  },
+  "outputs": [
+    {
+      "name": "size",
+      "type": "string",
+      "description": "分辨率（接 tela-gen.size）"
+    },
+    {
+      "name": "frames",
+      "type": "integer",
+      "description": "帧数（接 tela-gen.frames）"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "规格摘要"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

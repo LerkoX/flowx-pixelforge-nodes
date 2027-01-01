@@ -1,0 +1,65 @@
+{
+  "name": "seedance-prompt",
+  "displayName": "Seedance 提示词",
+  "description": "火山方舟 Seedance 视频提示词编排（纯本地，不调 API）：整理空白、校验非空（draft_task_id 续跑时可空），输出绑到 seedance-video-generate.prompt。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "seedance",
+    "ark",
+    "config"
+  ],
+  "icon": "✍️",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "ark_api.py"
+  ],
+  "parameters": [
+    {
+      "name": "prompt",
+      "type": "string",
+      "required": true,
+      "description": "视频描述；接了 draft_task_id（草稿续跑）时可留空"
+    }
+  ],
+  "env": {
+    "PROMPT": "{{ Param.prompt }}"
+  },
+  "outputs": [
+    {
+      "name": "prompt",
+      "type": "string",
+      "description": "整理后的提示词（接 seedance-video-generate.prompt）"
+    },
+    {
+      "name": "length",
+      "type": "integer",
+      "description": "字符数"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

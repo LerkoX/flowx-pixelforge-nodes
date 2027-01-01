@@ -1,8 +1,8 @@
 {
   "name": "wan-animate2",
   "displayName": "Wan Animate 2",
-  "description": "Wan-Animate 角色动画/人物替换（WanAnimatePipeline）。**animate**（默认）：角色图+骨架视频→角色按骨架运动；**replace**：再接 background_video(原视频)+mask_video(SAM3遮罩)→保留原背景只替换人物（服务端 bg×(1-mask) 抹除+羽化）。需 wan-pipe task=animate2 装配。",
-  "version": "1.0.0",
+  "description": "**1.1.0 起只做「提交 + 轮询 + 取结果」**：模式/提示词/姿态/遮罩/合成/采样/LoRA 全部由上游编排节点提供（wan-animate2-mode / -prompt / -pose / -inpaint / -composite / -sampling / -lora），核心参数不再内置默认值。Wan-Animate 角色动画/人物替换（WanAnimatePipeline）。**animate**（默认）：角色图+骨架视频→角色按骨架运动；**replace**：再接 background_video(原视频)+mask_video(SAM3遮罩)→保留原背景只替换人物（服务端 bg×(1-mask) 抹除+羽化）。需 wan-pipe task=animate2 装配。",
+  "version": "1.1.0",
   "author": "flowx-team",
   "tags": [
     "wan",
@@ -22,47 +22,36 @@
     {
       "name": "service_url",
       "type": "string",
-      "required": true,
       "description": "推理服务地址",
-      "source": {
-        "nodeRef": "inference-ensure",
-        "output": "service_url"
-      }
+      "required": true
     },
     {
       "name": "service_url_host",
       "type": "string",
+      "description": "Studio 宿主机侧可达地址（留空同 service_url）",
       "required": false,
-      "default": "",
-      "description": "Studio 宿主机侧可达地址（留空同 service_url）"
+      "default": ""
     },
     {
       "name": "model",
       "type": "string",
-      "required": false,
       "description": "可选。独立装配模式下算子自己加载 transformer/TE/VAE/CLIP，无需上游 wan-pipe；给值时透传（仅 WAN_STANDALONE=0 时使用）",
-      "source": {
-        "nodeRef": "wan-pipe",
-        "output": "model"
-      }
+      "required": false,
+      "default": ""
     },
     {
       "name": "image",
       "type": "string",
-      "required": true,
-      "default": "",
-      "description": "角色参考图对象 ID（接 load-image；建议脸部/半身特写）"
+      "description": "角色参考图对象 ID（接 load-image；建议脸部/半身特写）",
+      "required": false,
+      "default": ""
     },
     {
       "name": "pose_video",
       "type": "string",
-      "required": true,
-      "default": "",
       "description": "**骨架视频**对象 ID（接 video-control-preprocess，mode=pose）——不要直接喂 RGB 原视频",
-      "source": {
-        "nodeRef": "video-control-preprocess",
-        "output": "video"
-      }
+      "required": false,
+      "default": ""
     },
     {
       "name": "face_video",
@@ -74,202 +63,176 @@
     {
       "name": "background_video",
       "type": "string",
+      "description": "replace 模式：原视频对象 ID（接 load-video）——给了它+mask_video 即人物替换，保留原背景只换人",
       "required": false,
-      "default": "",
-      "description": "replace 模式：原视频对象 ID（接 load-video）——给了它+mask_video 即人物替换，保留原背景只换人"
+      "default": ""
     },
     {
       "name": "mask_video",
       "type": "string",
-      "required": false,
-      "default": "",
       "description": "replace 模式：人物遮罩视频对象 ID（接 video-person-mask，白=待替换人物）",
-      "source": {
-        "nodeRef": "video-person-mask",
-        "output": "mask"
-      }
+      "required": false,
+      "default": ""
     },
     {
       "name": "mode",
       "type": "string",
-      "required": false,
-      "default": "auto",
-      "description": "auto/animate/replace；auto=给了 bg+mask 自动 replace"
+      "description": "（接 wan-animate2-mode.mode）auto/animate/replace；auto=给了 bg+mask 自动 replace",
+      "required": true
     },
     {
       "name": "inpaint_fill",
       "type": "string",
-      "required": false,
-      "default": "black",
-      "description": "replace 抹除填充：black=实心替换(默认)；blur=模糊背景(242实验证明人物半透明幽灵化,勿用)"
+      "description": "（接 wan-animate2-inpaint.inpaint_fill）replace 抹除填充：black=实心替换(默认)；blur=模糊背景(242实验证明人物半透明幽灵化,勿用)",
+      "required": true
     },
     {
       "name": "inpaint_erode",
       "type": "integer",
-      "required": false,
-      "default": 0,
-      "description": "合成mask收缩像素，裁掉边缘黑描边残留（推荐6）"
+      "description": "（接 wan-animate2-inpaint.inpaint_erode）合成mask收缩像素，裁掉边缘黑描边残留（推荐6）",
+      "required": true
     },
     {
       "name": "inpaint_expand",
       "type": "integer",
-      "description": "抹黑区额外外扩像素（与合成 mask 分离：抹黑大→模型有空间，合成精确→无黑边）。推荐 16~24",
-      "required": false,
-      "default": 0
+      "description": "（接 wan-animate2-inpaint.inpaint_expand）抹黑区额外外扩像素（与合成 mask 分离：抹黑大→模型有空间，合成精确→无黑边）。推荐 16~24",
+      "required": true
     },
     {
       "name": "inpaint_telea_radius",
       "type": "integer",
-      "description": "Telea 修复半径（inpaint_fill=telea 时生效，常用 3~5）",
-      "required": false,
-      "default": 5
+      "description": "（接 wan-animate2-inpaint.inpaint_telea_radius）Telea 修复半径（inpaint_fill=telea 时生效，常用 3~5）",
+      "required": true
     },
     {
       "name": "inpaint_ring_width",
       "type": "integer",
-      "description": "边缘环带宽度（inpaint_fill=telea_ring 时生效）：只把这圈换成背景纹理，中心保持待生成",
-      "required": false,
-      "default": 10
+      "description": "（接 wan-animate2-inpaint.inpaint_ring_width）边缘环带宽度（inpaint_fill=telea_ring 时生效）：只把这圈换成背景纹理，中心保持待生成",
+      "required": true
     },
     {
       "name": "fps",
       "type": "integer",
-      "required": false,
-      "default": 0,
-      "description": "输出帧率：0=自动跟随源视频（推荐，时长/动作一致）；>0 强制指定"
+      "description": "（接 wan-animate2-sampling.fps）输出帧率：0=自动跟随源视频（推荐，时长/动作一致）；>0 强制指定",
+      "required": true
     },
     {
       "name": "prompt",
       "type": "string",
-      "required": false,
-      "default": "",
-      "description": "提示词（描述角色与场景）"
+      "description": "（接 wan-animate2-prompt.prompt）提示词（描述角色与场景）",
+      "required": true
     },
     {
       "name": "negative_prompt",
       "type": "string",
+      "description": "负向提示词（CFG>1 时生效）",
       "required": false,
-      "default": "",
-      "description": "负向提示词（CFG>1 时生效）"
+      "default": ""
     },
     {
       "name": "pose_strength",
       "type": "float",
-      "required": false,
-      "default": 1.0,
-      "description": "姿态强度（1.0=训练默认；<1 弱化姿态跟随，>1 强化）"
+      "description": "（接 wan-animate2-pose.pose_strength）姿态强度（1.0=训练默认；<1 弱化姿态跟随，>1 强化）",
+      "required": true
     },
     {
       "name": "reference_image_strength",
       "type": "float",
-      "required": false,
-      "default": 1.0,
-      "description": "身份约束强度（<1 放松让 prompt 重绘外观，>1 更贴参考图防漂移）"
+      "description": "（接 wan-animate2-pose.reference_image_strength）身份约束强度（<1 放松让 prompt 重绘外观，>1 更贴参考图防漂移）",
+      "required": true
     },
     {
       "name": "pose_start_percent",
       "type": "float",
-      "required": false,
-      "default": 0.0,
-      "description": "姿态生效起始进度（0~1）"
+      "description": "（接 wan-animate2-pose.pose_start_percent）姿态生效起始进度（0~1）",
+      "required": true
     },
     {
       "name": "pose_end_percent",
       "type": "float",
-      "required": false,
-      "default": 1.0,
-      "description": "姿态生效结束进度（0.7 = 动作定型后放松细节）"
+      "description": "（接 wan-animate2-pose.pose_end_percent）姿态生效结束进度（0.7 = 动作定型后放松细节）",
+      "required": true
     },
     {
       "name": "segment_frame_length",
       "type": "integer",
-      "required": false,
-      "default": 81,
-      "description": "分段帧数（长视频按段生成）"
+      "description": "（接 wan-animate2-pose.segment_frame_length）分段帧数（长视频按段生成）",
+      "required": true
     },
     {
       "name": "width",
       "type": "integer",
-      "required": false,
-      "default": 0,
-      "description": "宽（0=按参考图；16 的倍数）"
+      "description": "（接 wan-animate2-sampling.width）宽（0=按参考图；16 的倍数）",
+      "required": true
     },
     {
       "name": "height",
       "type": "integer",
-      "required": false,
-      "default": 0,
-      "description": "高（0=按参考图；16 的倍数）"
+      "description": "（接 wan-animate2-sampling.height）高（0=按参考图；16 的倍数）",
+      "required": true
     },
     {
       "name": "steps",
       "type": "integer",
-      "required": false,
-      "default": 20,
-      "description": "采样步数（官方 20~50）"
+      "description": "（接 wan-animate2-sampling.steps）采样步数（官方 20~50）",
+      "required": true
     },
     {
       "name": "guidance_scale",
       "type": "float",
-      "required": false,
-      "default": 1.0,
-      "description": "CFG 强度（Animate 默认 1.0 即关闭 CFG；要负向提示设 5~7，计算翻倍）"
+      "description": "（接 wan-animate2-sampling.guidance_scale）CFG 强度（Animate 默认 1.0 即关闭 CFG；要负向提示设 5~7，计算翻倍）",
+      "required": true
     },
     {
       "name": "seed",
       "type": "integer",
-      "required": false,
-      "default": -1,
-      "description": "随机种子，-1 为随机"
+      "description": "（接 wan-animate2-sampling.seed）随机种子，-1 为随机",
+      "required": true
     },
     {
       "name": "service_token",
       "type": "string",
+      "description": "推理服务令牌（可空）",
       "required": false,
-      "default": "",
-      "description": "推理服务令牌（可空）"
+      "default": ""
     },
     {
       "name": "job_timeout",
       "type": "integer",
+      "description": "job 超时秒数",
       "required": false,
-      "default": 3600,
-      "description": "job 超时秒数"
+      "default": ""
     },
     {
       "name": "poll_interval",
       "type": "integer",
+      "description": "轮询间隔秒数",
       "required": false,
-      "default": 5,
-      "description": "轮询间隔秒数"
+      "default": ""
     },
     {
       "name": "composite",
       "type": "string",
-      "required": false,
-      "default": "0",
-      "description": "1=输出端像素级合成（gen×softmask+原始背景，治人物边缘暗晕）"
+      "description": "（接 wan-animate2-composite.composite）1=输出端像素级合成（gen×softmask+原始背景，治人物边缘暗晕）",
+      "required": true
     },
     {
       "name": "composite_expand",
       "type": "integer",
-      "required": false,
-      "default": 6,
-      "description": "合成软 mask 外扩 px（混合带推到干净背景区防原人物残影）"
+      "description": "（接 wan-animate2-composite.composite_expand）合成软 mask 外扩 px（混合带推到干净背景区防原人物残影）",
+      "required": true
     },
     {
       "name": "composite_feather",
       "type": "integer",
-      "required": false,
-      "default": 20,
-      "description": "合成软 mask 羽化 px"
+      "description": "（接 wan-animate2-composite.composite_feather）合成软 mask 羽化 px",
+      "required": true
     },
     {
       "name": "composite_gain",
       "type": "float",
-      "required": false,
-      "default": 1.25,
-      "description": "混合带亮度对齐增益上限（0=关闭；带内背景亮/生成暗的亮度台阶补偿）"
+      "description": "（接 wan-animate2-composite.composite_gain）混合带亮度对齐增益上限（0=关闭；带内背景亮/生成暗的亮度台阶补偿）",
+      "required": true
     },
     {
       "name": "lora",
@@ -288,9 +251,8 @@
     {
       "name": "relight_scale",
       "type": "float",
-      "description": "打光强度",
-      "required": false,
-      "default": 1.0
+      "description": "（接 wan-animate2-lora.relight_scale）打光强度",
+      "required": true
     },
     {
       "name": "prompt_embeds_path",
@@ -309,96 +271,94 @@
     {
       "name": "composite_dehaze",
       "type": "boolean",
-      "description": "暗晕抑制：混合带内明显比背景暗的像素向背景亮度提拉（治人物一圈黑影）",
-      "required": false,
-      "default": true
+      "description": "（接 wan-animate2-composite.composite_dehaze）暗晕抑制：混合带内明显比背景暗的像素向背景亮度提拉（治人物一圈黑影）",
+      "required": true
     },
     {
       "name": "composite_dehaze_strength",
       "type": "float",
-      "description": "暗晕抑制强度目标（背景亮度的倍数，0.9~1.0）",
-      "required": false,
-      "default": 0.95
+      "description": "（接 wan-animate2-composite.composite_dehaze_strength）暗晕抑制强度目标（背景亮度的倍数，0.9~1.0）",
+      "required": true
     },
     {
       "name": "composite_fill_black",
       "type": "float",
-      "description": "mask 内近黑空白回填阈值（RGB 三通道都低于此值的像素换回背景，治硬黑边；0=关闭，推荐 20~30）",
-      "required": false,
-      "default": 25.0
+      "description": "（接 wan-animate2-composite.composite_fill_black）mask 内近黑空白回填阈值（RGB 三通道都低于此值的像素换回背景，治硬黑边；0=关闭，推荐 20~30）",
+      "required": true
     },
     {
       "name": "composite_edge_clean",
       "type": "integer",
-      "default": 0,
-      "description": "边缘颜色去污带宽（px，0=关，推荐 16~28）。黑边真正成因是边缘像素被抹黑污染：模型在 mask 边界把人物画暗，合成时半透明前景叠背景=黑边。开启后用人物内部颜色重建边界环带（几何确定，不像 fill_black 按亮度猜会误伤黑发）。带宽略大于原人物轮廓与新人物轮廓的偏差即可"
+      "description": "（接 wan-animate2-composite.composite_edge_clean）边缘颜色去污带宽（px，0=关，推荐 16~28）。黑边真正成因是边缘像素被抹黑污染：模型在 mask 边界把人物画暗，合成时半透明前景叠背景=黑边。开启后用人物内部颜色重建边界环带（几何确定，不像 fill_black 按亮度猜会误伤黑发）。带宽略大于原人物轮廓与新人物轮廓的偏差即可",
+      "required": true
     },
     {
       "name": "composite_unpremul",
       "type": "float",
-      "default": 0.0,
-      "description": "边缘反预乘增益上限（0=关，推荐 3~4）。模型在 mask 边界生成的是'半透明前景叠在黑抹除层'的结果 I=aF+(1-a)·0，直接按 a 合成会二次衰减 ⇒ 黑边。开启后先 F=I/max(a,1/gain) 还原前景再合成，边界亮度回到背景水平（数学上的边缘去污）"
+      "description": "（接 wan-animate2-composite.composite_unpremul）边缘反预乘增益上限（0=关，推荐 3~4）。模型在 mask 边界生成的是'半透明前景叠在黑抹除层'的结果 I=aF+(1-a)·0，直接按 a 合成会二次衰减 ⇒ 黑边。开启后先 F=I/max(a,1/gain) 还原前景再合成，边界亮度回到背景水平（数学上的边缘去污）",
+      "required": true
     },
     {
       "name": "mask_invert",
       "type": "integer",
-      "default": 0,
-      "description": "1=输入 mask 是官方风格纯黑人形+白底（load 端翻回白=生成区；管道端不再二次翻转）"
+      "description": "（接 wan-animate2-inpaint.mask_invert）1=输入 mask 是官方风格纯黑人形+白底（load 端翻回白=生成区；管道端不再二次翻转）",
+      "required": true
     },
     {
       "name": "face_from_ref",
       "type": "integer",
-      "default": 1,
-      "description": "**推荐开**：face 从参考图裁剪（1=开）。Wan-Animate 的 face_video 是面部身份驱动通道——喂原视频人脸会让生成的脸=原人的脸（身份泄漏/双重曝光鬼影）。开启后忽略上游 face_video，改从参考图上部裁人脸并重复到全帧，身份完全由参考图决定"
+      "description": "（接 wan-animate2-mode.face_from_ref）**推荐开**：face 从参考图裁剪（1=开）。Wan-Animate 的 face_video 是面部身份驱动通道——喂原视频人脸会让生成的脸=原人的脸（身份泄漏/双重曝光鬼影）。开启后忽略上游 face_video，改从参考图上部裁人脸并重复到全帧，身份完全由参考图决定",
+      "required": true
     },
     {
       "name": "dim_shrink",
       "type": "integer",
-      "default": 0,
-      "description": "**治\"大改小\"裤型**：暗谷区相对 mask 收缩的像素数（0=旧行为，推荐 20~40）。两把剪刀分离——拉回 mask 保持原人轮廓+膨胀（防泄漏），暗区收缩后逼迫模型画更瘦的人物，中间亮窗帘环带由模型补背景。暗区用高斯软过渡故无 Halo"
+      "description": "（接 wan-animate2-inpaint.dim_shrink）**治\"大改小\"裤型**：暗谷区相对 mask 收缩的像素数（0=旧行为，推荐 20~40）。两把剪刀分离——拉回 mask 保持原人轮廓+膨胀（防泄漏），暗区收缩后逼迫模型画更瘦的人物，中间亮窗帘环带由模型补背景。暗区用高斯软过渡故无 Halo",
+      "required": true
     },
     {
       "name": "inpaint_dim",
       "type": "float",
-      "default": 0.38,
-      "description": "telea_dim 暗化系数（0.38=填充实至38%亮度）。v31全填亮窗帘→人物幽灵(条件覆盖)；v32黑洞→Halo(断崖)；暗化全填是中间态——暗区传递待重绘信号且无断崖。0.62=更亮(台阶更小人物更亮)"
+      "description": "（接 wan-animate2-inpaint.inpaint_dim）telea_dim 暗化系数（0.38=填充实至38%亮度）。v31全填亮窗帘→人物幽灵(条件覆盖)；v32黑洞→Halo(断崖)；暗化全填是中间态——暗区传递待重绘信号且无断崖。0.62=更亮(台阶更小人物更亮)",
+      "required": true
     },
     {
       "name": "latent_inpaint",
       "type": "integer",
-      "default": 0,
-      "description": "Latent inpainting（0=关，1=开，**推荐开**）：走 diffusers 官方 callback_on_step_end，每步把 mask 外区域拉回「原视频 latent + σ 噪声」，mask 内自由生成。效果=背景像素级保留 + 换人成功 + 无黑边（不靠涂黑、不靠输出端合成，也不绕开 diffusers）"
+      "description": "（接 wan-animate2-inpaint.latent_inpaint）Latent inpainting（0=关，1=开，**推荐开**）：走 diffusers 官方 callback_on_step_end，每步把 mask 外区域拉回「原视频 latent + σ 噪声」，mask 内自由生成。效果=背景像素级保留 + 换人成功 + 无黑边（不靠涂黑、不靠输出端合成，也不绕开 diffusers）",
+      "required": true
     },
     {
       "name": "pullback_mask",
       "type": "string",
+      "description": "独立拉回 mask（可选，流派B 用）：L1 每步拉回用的防御遮罩，通常给 BiRefNet 人物大 mask（绝对包裹原人，防鬼影）。不给则复用 mask_video。条件暗谷始终由 mask_video 决定（可给骨架派生的紧身轮廓）",
       "required": false,
-      "description": "独立拉回 mask（可选，流派B 用）：L1 每步拉回用的防御遮罩，通常给 BiRefNet 人物大 mask（绝对包裹原人，防鬼影）。不给则复用 mask_video。条件暗谷始终由 mask_video 决定（可给骨架派生的紧身轮廓）"
+      "default": ""
     },
     {
       "name": "dim_feather",
       "type": "float",
-      "default": 5.0,
-      "description": "暗谷羽化 sigma（px，默认 5）。配合 dim_shrink：暗区比重绘 mask 瘦一圈+5px 软过渡 → 暗信号藏在身体中轴，人物画出来后完全盖住暗区，外侧露出的是 100% 亮背景 → 灰边无处存活"
+      "description": "（接 wan-animate2-inpaint.dim_feather）暗谷羽化 sigma（px，默认 5）。配合 dim_shrink：暗区比重绘 mask 瘦一圈+5px 软过渡 → 暗信号藏在身体中轴，人物画出来后完全盖住暗区，外侧露出的是 100% 亮背景 → 灰边无处存活",
+      "required": true
     },
     {
       "name": "scheduler",
       "type": "string",
-      "default": "",
-      "description": "运行时覆盖采样器：euler/dpm++/dpm++_sde/unipc/heun（kijai 官方 WanAnimate 配方 = dpm++_sde 6步）"
+      "description": "（接 wan-animate2-sampling.scheduler）运行时覆盖采样器：euler/dpm++/dpm++_sde/unipc/heun（kijai 官方 WanAnimate 配方 = dpm++_sde 6步）",
+      "required": true
     },
     {
       "name": "flow_shift",
       "type": "float",
-      "default": 3.0,
-      "description": "scheduler 覆盖时的 flow_shift（480p→3.0 / 720p→5.0）"
+      "description": "（接 wan-animate2-sampling.flow_shift）scheduler 覆盖时的 flow_shift（480p→3.0 / 720p→5.0）",
+      "required": true
     },
     {
       "name": "fbc_threshold",
-      "label": "FirstBlockCache 阈值(0=关)",
       "type": "float",
-      "default": 0.0,
-      "description": "官方 FBC 跳步缓存：0.05~0.2 提速 2~3 倍，越大越快但质量降"
+      "description": "官方 FBC 跳步缓存：0.05~0.2 提速 2~3 倍，越大越快但质量降",
+      "required": false,
+      "default": ""
     }
   ],
   "outputs": [
@@ -443,5 +403,61 @@
   "mock": {
     "enabled": true,
     "entry": "mock.py"
+  },
+  "env": {
+    "SERVICE_URL": "{{ Param.service_url }}",
+    "SERVICE_URL_HOST": "{{ Param.service_url_host }}",
+    "MODEL": "{{ Param.model }}",
+    "IMAGE": "{{ Param.image }}",
+    "POSE_VIDEO": "{{ Param.pose_video }}",
+    "FACE_VIDEO": "{{ Param.face_video }}",
+    "BACKGROUND_VIDEO": "{{ Param.background_video }}",
+    "MASK_VIDEO": "{{ Param.mask_video }}",
+    "MODE": "{{ Param.mode }}",
+    "INPAINT_FILL": "{{ Param.inpaint_fill }}",
+    "INPAINT_ERODE": "{{ Param.inpaint_erode }}",
+    "INPAINT_EXPAND": "{{ Param.inpaint_expand }}",
+    "INPAINT_TELEA_RADIUS": "{{ Param.inpaint_telea_radius }}",
+    "INPAINT_RING_WIDTH": "{{ Param.inpaint_ring_width }}",
+    "FPS": "{{ Param.fps }}",
+    "PROMPT": "{{ Param.prompt }}",
+    "NEGATIVE_PROMPT": "{{ Param.negative_prompt }}",
+    "POSE_STRENGTH": "{{ Param.pose_strength }}",
+    "REFERENCE_IMAGE_STRENGTH": "{{ Param.reference_image_strength }}",
+    "POSE_START_PERCENT": "{{ Param.pose_start_percent }}",
+    "POSE_END_PERCENT": "{{ Param.pose_end_percent }}",
+    "SEGMENT_FRAME_LENGTH": "{{ Param.segment_frame_length }}",
+    "WIDTH": "{{ Param.width }}",
+    "HEIGHT": "{{ Param.height }}",
+    "STEPS": "{{ Param.steps }}",
+    "GUIDANCE_SCALE": "{{ Param.guidance_scale }}",
+    "SEED": "{{ Param.seed }}",
+    "SERVICE_TOKEN": "{{ Param.service_token }}",
+    "JOB_TIMEOUT": "{{ Param.job_timeout }}",
+    "POLL_INTERVAL": "{{ Param.poll_interval }}",
+    "COMPOSITE": "{{ Param.composite }}",
+    "COMPOSITE_EXPAND": "{{ Param.composite_expand }}",
+    "COMPOSITE_FEATHER": "{{ Param.composite_feather }}",
+    "COMPOSITE_GAIN": "{{ Param.composite_gain }}",
+    "LORA": "{{ Param.lora }}",
+    "RELIGHT_LORA": "{{ Param.relight_lora }}",
+    "RELIGHT_SCALE": "{{ Param.relight_scale }}",
+    "PROMPT_EMBEDS_PATH": "{{ Param.prompt_embeds_path }}",
+    "NEGATIVE_EMBEDS_PATH": "{{ Param.negative_embeds_path }}",
+    "COMPOSITE_DEHAZE": "{{ Param.composite_dehaze }}",
+    "COMPOSITE_DEHAZE_STRENGTH": "{{ Param.composite_dehaze_strength }}",
+    "COMPOSITE_FILL_BLACK": "{{ Param.composite_fill_black }}",
+    "COMPOSITE_EDGE_CLEAN": "{{ Param.composite_edge_clean }}",
+    "COMPOSITE_UNPREMUL": "{{ Param.composite_unpremul }}",
+    "MASK_INVERT": "{{ Param.mask_invert }}",
+    "FACE_FROM_REF": "{{ Param.face_from_ref }}",
+    "DIM_SHRINK": "{{ Param.dim_shrink }}",
+    "INPAINT_DIM": "{{ Param.inpaint_dim }}",
+    "LATENT_INPAINT": "{{ Param.latent_inpaint }}",
+    "PULLBACK_MASK": "{{ Param.pullback_mask }}",
+    "DIM_FEATHER": "{{ Param.dim_feather }}",
+    "SCHEDULER": "{{ Param.scheduler }}",
+    "FLOW_SHIFT": "{{ Param.flow_shift }}",
+    "FBC_THRESHOLD": "{{ Param.fbc_threshold }}"
   }
 }

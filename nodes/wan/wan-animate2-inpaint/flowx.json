@@ -1,0 +1,181 @@
+{
+  "name": "wan-animate2-inpaint",
+  "displayName": "Wan Animate2 遮罩/重绘",
+  "description": "Wan-Animate-2 replace 遮罩与重绘参数编排（纯本地）：填充方式/腐蚀/外扩/telea 半径/环宽/遮罩反转/压暗/潜空间重绘，输出绑到 wan-animate2。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "wan",
+    "config"
+  ],
+  "icon": "🩹",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py"
+  ],
+  "parameters": [
+    {
+      "name": "inpaint_fill",
+      "type": "string",
+      "required": false,
+      "description": "被替换者抹除后的填充：black（实心，定版）/ blur（会幽灵化，慎用）",
+      "default": "black"
+    },
+    {
+      "name": "inpaint_erode",
+      "type": "integer",
+      "required": false,
+      "description": "合成 mask 收缩像素（>6 可能让 replace 失效，保持 0）",
+      "default": "0"
+    },
+    {
+      "name": "inpaint_expand",
+      "type": "integer",
+      "required": false,
+      "description": "遮罩外扩像素（黑边治理靠外扩+羽化，不靠 erode）",
+      "default": "0"
+    },
+    {
+      "name": "inpaint_telea_radius",
+      "type": "integer",
+      "required": false,
+      "description": "OpenCV inpaint 半径",
+      "default": "5"
+    },
+    {
+      "name": "inpaint_ring_width",
+      "type": "integer",
+      "required": false,
+      "description": "遮罩边缘环带宽度",
+      "default": "10"
+    },
+    {
+      "name": "mask_invert",
+      "type": "integer",
+      "required": false,
+      "description": "1=反转遮罩语义",
+      "default": "0"
+    },
+    {
+      "name": "latent_inpaint",
+      "type": "integer",
+      "required": false,
+      "description": "1=走潜空间重绘路径",
+      "default": "0"
+    },
+    {
+      "name": "inpaint_dim",
+      "type": "float",
+      "required": false,
+      "description": "保留区压暗比例（0~1）",
+      "default": "0.38"
+    },
+    {
+      "name": "dim_shrink",
+      "type": "integer",
+      "required": false,
+      "description": "压暗区收缩像素",
+      "default": "0"
+    },
+    {
+      "name": "dim_feather",
+      "type": "float",
+      "required": false,
+      "description": "压暗区羽化",
+      "default": "5.0"
+    }
+  ],
+  "env": {
+    "INPAINT_FILL": "{{ Param.inpaint_fill }}",
+    "INPAINT_ERODE": "{{ Param.inpaint_erode }}",
+    "INPAINT_EXPAND": "{{ Param.inpaint_expand }}",
+    "INPAINT_TELEA_RADIUS": "{{ Param.inpaint_telea_radius }}",
+    "INPAINT_RING_WIDTH": "{{ Param.inpaint_ring_width }}",
+    "MASK_INVERT": "{{ Param.mask_invert }}",
+    "LATENT_INPAINT": "{{ Param.latent_inpaint }}",
+    "INPAINT_DIM": "{{ Param.inpaint_dim }}",
+    "DIM_SHRINK": "{{ Param.dim_shrink }}",
+    "DIM_FEATHER": "{{ Param.dim_feather }}"
+  },
+  "outputs": [
+    {
+      "name": "inpaint_fill",
+      "type": "string",
+      "description": "填充方式"
+    },
+    {
+      "name": "inpaint_erode",
+      "type": "integer",
+      "description": "收缩"
+    },
+    {
+      "name": "inpaint_expand",
+      "type": "integer",
+      "description": "外扩"
+    },
+    {
+      "name": "inpaint_telea_radius",
+      "type": "integer",
+      "description": "telea 半径"
+    },
+    {
+      "name": "inpaint_ring_width",
+      "type": "integer",
+      "description": "环宽"
+    },
+    {
+      "name": "mask_invert",
+      "type": "integer",
+      "description": "反转遮罩"
+    },
+    {
+      "name": "latent_inpaint",
+      "type": "integer",
+      "description": "潜空间重绘"
+    },
+    {
+      "name": "inpaint_dim",
+      "type": "float",
+      "description": "压暗比例"
+    },
+    {
+      "name": "dim_shrink",
+      "type": "integer",
+      "description": "压暗收缩"
+    },
+    {
+      "name": "dim_feather",
+      "type": "float",
+      "description": "压暗羽化"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "摘要"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

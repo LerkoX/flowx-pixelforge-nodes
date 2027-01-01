@@ -1,0 +1,76 @@
+{
+  "name": "tela-prompt",
+  "displayName": "tela 提示词",
+  "description": "tela 提示词编排（纯本地，不调 API）：正向 prompt + 负向 prompt_neg（仅 cfg>1 生效），整理空白、校验非空，输出绑到 tela-gen.prompt / tela-gen.prompt_neg。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "tela",
+    "config"
+  ],
+  "icon": "✍️",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py"
+  ],
+  "parameters": [
+    {
+      "name": "prompt",
+      "type": "string",
+      "required": true,
+      "description": "正向提示词。Ref2VA 用六段结构化格式（subject_definitions/summary/retention_analysis/detailed_description/overall_soundscape/non_diegetic_music）效果远好于单句"
+    },
+    {
+      "name": "prompt_neg",
+      "type": "string",
+      "required": false,
+      "description": "负向提示词；tela 是无 CFG 蒸馏模型，cfg=1.0 时本参数不生效",
+      "default": ""
+    }
+  ],
+  "env": {
+    "PROMPT": "{{ Param.prompt }}",
+    "PROMPT_NEG": "{{ Param.prompt_neg }}"
+  },
+  "outputs": [
+    {
+      "name": "prompt",
+      "type": "string",
+      "description": "整理后的正向提示词（接 tela-gen.prompt）"
+    },
+    {
+      "name": "prompt_neg",
+      "type": "string",
+      "description": "整理后的负向提示词（接 tela-gen.prompt_neg）"
+    },
+    {
+      "name": "length",
+      "type": "integer",
+      "description": "正向提示词字符数"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

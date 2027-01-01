@@ -1,0 +1,77 @@
+{
+  "name": "tela-edit-refs",
+  "displayName": "tela 局部重绘参考",
+  "description": "tela 局部重绘参考编排（纯本地）：refmod（预编码身份/音色引用）+ ref_mp（参考图目标分辨率），输出绑到 tela-edit。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "tela",
+    "config"
+  ],
+  "icon": "🧩",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py"
+  ],
+  "parameters": [
+    {
+      "name": "refmod",
+      "type": "string",
+      "required": false,
+      "description": "预编码 RefMod 引用（逗号分隔 name[:strength[:copies]]，如 hero:1.0:1,voice:0.9）；由 tela-refmod 节点产出",
+      "default": ""
+    },
+    {
+      "name": "ref_mp",
+      "type": "float",
+      "required": false,
+      "description": "参考图目标分辨率（mp；0=原图直传）",
+      "default": "0.92"
+    }
+  ],
+  "env": {
+    "REFMOD": "{{ Param.refmod }}",
+    "REF_MP": "{{ Param.ref_mp }}"
+  },
+  "outputs": [
+    {
+      "name": "refmod",
+      "type": "string",
+      "description": "RefMod 引用（接 tela-edit.refmod）"
+    },
+    {
+      "name": "ref_mp",
+      "type": "float",
+      "description": "参考图目标分辨率（接 tela-edit.ref_mp）"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "摘要"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

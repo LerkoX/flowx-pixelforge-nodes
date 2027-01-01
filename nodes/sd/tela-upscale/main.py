@@ -1,63 +1,41 @@
-"""tela-upscale：tela standalone 超分（RelayVSR / SeedVR2，2D/3D）。
+"""tela-upscale：tela 超分编排（纯本地）。"""
+import re
 
-算子 tela.upscale 走 /v1/videos 或 /v1/images/generations（standalone：
-无 prompt/checkpoint，refs 传待超分媒体路径）。本节点透传参数并把对象
-引用转成服务端对象引用。
-"""
-import time
+from flowx_client import emit, param
 
-from flowx_client import (emit, ensure_plugin, param, ref, submit_job, token,
-                          wait_job)
+_UPSCALER_RE = re.compile(r"^(relayvsr|seedvr2|seedvr2-7b)(:x\d+|:[a-z]+=[0-9.]+)?$", re.I)
+_LATENT_RE = re.compile(r"^[A-Za-z0-9_.-]+(:[\d+]+)?(:[a-z]+=[^:]+)*$")
 
 
-def _opt(p):
-    v = param(p, "")
-    if v is None or (isinstance(v, str) and not v.strip()):
-        return None
-    return v
+def resolve_upscale(upscaler="", latent_upscaler=""):
+    up = str(upscaler or "").strip()
+    lu = str(latent_upscaler or "").strip()
+    if up and lu:
+        raise ValueError("tela-upscale: upscaler（像素超分）与 latent_upscaler（潜空间提升）互斥")
+    if up and not _UPSCALER_RE.match(up):
+        raise ValueError("tela-upscale: upscaler 格式应为 relayvsr:x2 / relayvsr:detail=0.85 / "
+                         "seedvr2:x2 / seedvr2-7b:x2，当前 %r" % up)
+    if lu and not _LATENT_RE.match(lu):
+        raise ValueError("tela-upscale: latent_upscaler 格式应为 <file>[:S1+S2][:denoise=d][:size=WxH|xN]，"
+                         "当前 %r" % lu)
+    warnings = []
+    if lu and re.search(r":\d+\+\d+", lu):
+        warnings.append("提示：latent split 模式需 --steps=S1+S2 —— 请把 tela-sampling 的 steps 设成同样的 S1+S2")
+    if lu:
+        warnings.append("提示：latent_upscaler 不支持时间窗（window_frames）")
+    if up:
+        warnings.append("提示：链式像素超分在生成完成后自动释放 DiT 再超分（保留 FPS 与音轨）")
+    return {"upscaler": up, "latent_upscaler": lu,
+            "summary": ("像素超分 %s" % up) if up else (("潜空间提升 %s" % lu) if lu else "不超分"),
+            "warnings": "\n".join(warnings)}
 
 
 def main():
-    url = param("service_url").rstrip("/")
-    tok = token()
-    ensure_plugin(url, "tela.upscale", tok=tok)
-
-    inputs = {
-        "upscaler": param("upscaler", "relayvsr:x2"),
-        "crf": param("crf", 16, int),
-        "render_timeout": param("render_timeout", 1800, int),
-    }
-    for key in ("video", "image"):
-        v = _opt(key)
-        if v is not None:
-            inputs[key] = ref(v)
-    v = _opt("extra_options")
-    if v is not None:
-        inputs["extra_options"] = str(v)
-    print(f"[tela-upscale] upscaler={inputs['upscaler']} "
-          f"input={'video' if 'video' in inputs else ('image' if 'image' in inputs else 'NONE')}",
-          flush=True)
-    t0 = time.time()
-    jid = submit_job(url, {"name": "tela.upscale", "inputs": inputs}, tok)
-    result = wait_job(url, jid, tok,
-                      timeout=param("job_timeout", 1800, int),
-                      poll=param("poll_interval", 5, int))
-    outs = result["outputs"]
-
-    def _oid(name):
-        return (outs.get(name) or {}).get("id")
-
-    video_id = _oid("video")
-    image_id = _oid("image")
-    frames = (outs.get("frames") or {}).get("value")
-    w = (outs.get("width") or {}).get("value")
-    h = (outs.get("height") or {}).get("value")
-    wall_s = (outs.get("wall_s") or {}).get("value")
-    print(f"[tela-upscale] done in {time.time()-t0:.1f}s (tela wall={wall_s}s)"
-          f" -> video={video_id} image={image_id} frames={frames} {w}x{h}",
-          flush=True)
-    emit(video=video_id, image=image_id, frames=frames, width=w, height=h,
-         wall_s=wall_s)
+    out = resolve_upscale(param("upscaler", ""), param("latent_upscaler", ""))
+    for w in [x for x in out["warnings"].split("\n") if x]:
+        print(w, flush=True)
+    print("[tela-upscale] %s" % out["summary"], flush=True)
+    emit(**out)
 
 
 if __name__ == "__main__":

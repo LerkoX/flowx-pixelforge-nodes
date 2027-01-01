@@ -4,6 +4,11 @@
 或 `/v1/images/generations`（静图）接口；本节点透传参数并把媒体引用
 （image/guide/audio/extend_video/dub_video/control_* 对象 id）转成服务端
 对象引用。可选输入有值才放进 inputs（服务端未提供的 input 落到算子默认）。
+
+**1.1.0 起本节点只做「提交 + 轮询 + 取结果」**：提示词/规格/采样/参考作用域/
+长视频/控制/超分全部由上游编排节点提供（tela-prompt / tela-size / tela-sampling /
+tela-refs / tela-longvideo / tela-control / tela-upscale），核心参数不再内置
+默认值——缺失时直接点名该接哪个节点；高级功能参数不接即不传。
 """
 import time
 
@@ -19,6 +24,20 @@ def _opt(p):
     return v
 
 
+def _require(name, source, cast=str):
+    """必填参数：1.1.0 起不再内置默认值，缺失即点名该接哪个编排节点。"""
+    v = param(name, "")
+    if v is None or (isinstance(v, str) and not v.strip()):
+        raise SystemExit(
+            "[error] tela-gen: 缺少参数 %s —— 请接 %s 节点（1.1.0 起不再内置默认值）"
+            % (name, source))
+    try:
+        return cast(v)
+    except (TypeError, ValueError):
+        raise SystemExit("[error] tela-gen: 参数 %s=%r 类型不合法（应为 %s）"
+                         % (name, v, cast.__name__))
+
+
 def main():
     url = param("service_url").rstrip("/")
     tok = token()
@@ -26,22 +45,26 @@ def main():
     ensure_plugin(url, "tela.gen", tok=tok)
 
     inputs = {
-        "prompt": param("prompt", ""),
-        "prompt_neg": param("prompt_neg", ""),
-        "size": param("size", "0.92mp"),
-        "frames": param("frames", 0, int),
-        "seed": param("seed", -1, int),
-        "cfg": param("cfg", 1.0, float),
-        "ref_mp": param("ref_mp", 0.92, float),
-        "crf": param("crf", 16, int),
+        "prompt": _require("prompt", "tela-prompt"),
+        "size": _require("size", "tela-size"),
+        "frames": _require("frames", "tela-size", int),
+        "seed": _require("seed", "tela-sampling", int),
+        "sampler": _require("sampler", "tela-sampling"),
+        "steps": _require("steps", "tela-sampling", int),
+        "cfg": _require("cfg", "tela-sampling", float),
+        "crf": _require("crf", "tela-sampling", int),
+        "ref_mp": _require("ref_mp", "tela-refs", float),
         "render_timeout": param("render_timeout", 3600, int),
     }
+    _neg = _opt("prompt_neg")
+    if _neg is not None:
+        inputs["prompt_neg"] = _neg
     for key in ("image", "guide", "audio", "extend_video", "dub_video",
                 "control_video", "control_image"):  # 对象引用：有值才传
         v = _opt(key)
         if v is not None:
             inputs[key] = ref(v)
-    for key, cast in (("image_refs", str), ("sampler", str), ("steps", int),
+    for key, cast in (("image_refs", str),
                       ("shift", str), ("audio_mode", str),
                       ("window_frames", int), ("window_overlap", int),
                       ("window_blend", str), ("extra_options", str),

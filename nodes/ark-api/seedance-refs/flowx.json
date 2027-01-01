@@ -1,0 +1,141 @@
+{
+  "name": "seedance-refs",
+  "displayName": "Seedance 参考媒体",
+  "description": "Seedance 参考媒体编排（纯本地）：首帧/尾帧与全模态参考（参考图/视频/音频）互斥，按模型系列校验数量上限与「音频不可单独输入」，输出绑到 seedance-video-generate。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "seedance",
+    "ark",
+    "config"
+  ],
+  "icon": "🎛️",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py",
+    "ark_api.py"
+  ],
+  "parameters": [
+    {
+      "name": "model",
+      "type": "string",
+      "required": false,
+      "description": "模型（决定参考数量上限）",
+      "default": "doubao-seedance-2-6-261215"
+    },
+    {
+      "name": "first_frame",
+      "type": "string",
+      "required": false,
+      "description": "首帧图：本地路径或 http(s) URL",
+      "default": ""
+    },
+    {
+      "name": "last_frame",
+      "type": "string",
+      "required": false,
+      "description": "尾帧图（首尾帧模式）；与参考媒体互斥",
+      "default": ""
+    },
+    {
+      "name": "ref_images",
+      "type": "string",
+      "required": false,
+      "description": "全模态参考图：逗号/换行分隔的本地路径或 URL",
+      "default": ""
+    },
+    {
+      "name": "ref_videos",
+      "type": "string",
+      "required": false,
+      "description": "全模态参考视频：逗号/换行分隔",
+      "default": ""
+    },
+    {
+      "name": "ref_audio",
+      "type": "string",
+      "required": false,
+      "description": "全模态参考音频：逗号/换行分隔（2.0 系列不可单独输入）",
+      "default": ""
+    }
+  ],
+  "env": {
+    "MODEL": "{{ Param.model }}",
+    "FIRST_FRAME": "{{ Param.first_frame }}",
+    "LAST_FRAME": "{{ Param.last_frame }}",
+    "REF_IMAGES": "{{ Param.ref_images }}",
+    "REF_VIDEOS": "{{ Param.ref_videos }}",
+    "REF_AUDIO": "{{ Param.ref_audio }}"
+  },
+  "outputs": [
+    {
+      "name": "first_frame",
+      "type": "string",
+      "description": "首帧"
+    },
+    {
+      "name": "last_frame",
+      "type": "string",
+      "description": "尾帧"
+    },
+    {
+      "name": "ref_images",
+      "type": "string",
+      "description": "参考图列表（逗号分隔）"
+    },
+    {
+      "name": "ref_videos",
+      "type": "string",
+      "description": "参考视频列表"
+    },
+    {
+      "name": "ref_audio",
+      "type": "string",
+      "description": "参考音频列表"
+    },
+    {
+      "name": "n_images",
+      "type": "integer",
+      "description": "参考图数"
+    },
+    {
+      "name": "n_videos",
+      "type": "integer",
+      "description": "参考视频数"
+    },
+    {
+      "name": "n_audios",
+      "type": "integer",
+      "description": "参考音频数"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "摘要"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

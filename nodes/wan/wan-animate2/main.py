@@ -13,6 +13,26 @@ from flowx_client import (emit, emit_preview, ensure_plugin, host_base, param,
                           ref, submit_job, wait_job, token)
 
 
+def _require(name, source, cast=str):
+    """必填参数：1.1.0 起不再内置默认值，缺失即点名该接哪个编排节点。"""
+    v = param(name, "")
+    if v is None or (isinstance(v, str) and not v.strip()):
+        raise SystemExit(
+            "[error] wan-animate2: 缺少参数 %s —— 请接 %s 节点（1.1.0 起不再内置默认值）"
+            % (name, source))
+    try:
+        return cast(v)
+    except (TypeError, ValueError):
+        raise SystemExit("[error] wan-animate2: 参数 %s=%r 类型不合法（应为 %s）"
+                         % (name, v, cast.__name__))
+
+
+def _opt(name):
+    v = param(name, "")
+    v = (v or "").strip() if isinstance(v, str) else v
+    return v or None
+
+
 def main():
     url = param("service_url").rstrip("/")
     pbase = host_base(url)
@@ -42,42 +62,42 @@ def main():
     inputs = {
         "image": ref(image_id),
         "pose_video": ref(pose_id),
-        "mode": param("mode", "auto"),
-        "inpaint_fill": param("inpaint_fill", "black"),
-        "inpaint_erode": param("inpaint_erode", 0, int),
-        "inpaint_expand": param("inpaint_expand", 0, int),
-        "inpaint_telea_radius": param("inpaint_telea_radius", 5, int),
-        "inpaint_ring_width": param("inpaint_ring_width", 10, int),
-        "fps": param("fps", 0, int),
-        "composite": param("composite", "0") in ("1", "true", "True"),
-        "composite_expand": param("composite_expand", 6, int),
-        "composite_feather": param("composite_feather", 20, int),
-        "composite_gain": param("composite_gain", 1.25, float),
-        "composite_dehaze": param("composite_dehaze", "0") in ("1", "true", "True"),
-        "composite_dehaze_strength": param("composite_dehaze_strength", 0.95, float),
-        "composite_fill_black": param("composite_fill_black", 25.0, float),
-        "composite_edge_clean": param("composite_edge_clean", 0, int),
-        "mask_invert": param("mask_invert", 0, int),
-        "scheduler": param("scheduler", ""),
-        "flow_shift": param("flow_shift", 3.0, float),
-        "latent_inpaint": param("latent_inpaint", 0, int),
-        "inpaint_dim": param("inpaint_dim", 0.38, float),
-        "dim_shrink": param("dim_shrink", 0, int),
-        "dim_feather": param("dim_feather", 5.0, float),
-        "face_from_ref": param("face_from_ref", 1, int),
-        "composite_unpremul": param("composite_unpremul", 0.0, float),
-        "prompt": param("prompt", ""),
-        "negative_prompt": param("negative_prompt", ""),
-        "pose_strength": param("pose_strength", 1.0, float),
-        "pose_start_percent": param("pose_start_percent", 0.0, float),
-        "pose_end_percent": param("pose_end_percent", 1.0, float),
-        "reference_image_strength": param("reference_image_strength", 1.0, float),
-        "segment_frame_length": param("segment_frame_length", 81, int),
-        "height": param("height", 0, int),
-        "width": param("width", 0, int),
-        "steps": param("steps", 20, int),
-        "guidance_scale": param("guidance_scale", 1.0, float),
-        "seed": param("seed", -1, int),
+        "mode": _require("mode", "wan-animate2-mode", str),
+        "inpaint_fill": _require("inpaint_fill", "wan-animate2-inpaint", str),
+        "inpaint_erode": _require("inpaint_erode", "wan-animate2-inpaint", int),
+        "inpaint_expand": _require("inpaint_expand", "wan-animate2-inpaint", int),
+        "inpaint_telea_radius": _require("inpaint_telea_radius", "wan-animate2-inpaint", int),
+        "inpaint_ring_width": _require("inpaint_ring_width", "wan-animate2-inpaint", int),
+        "fps": _require("fps", "wan-animate2-sampling", int),
+        "composite": bool(_require("composite", "wan-animate2-composite", int)),
+        "composite_expand": _require("composite_expand", "wan-animate2-composite", int),
+        "composite_feather": _require("composite_feather", "wan-animate2-composite", int),
+        "composite_gain": _require("composite_gain", "wan-animate2-composite", float),
+        "composite_dehaze": bool(_require("composite_dehaze", "wan-animate2-composite", int)),
+        "composite_dehaze_strength": _require("composite_dehaze_strength", "wan-animate2-composite", float),
+        "composite_fill_black": _require("composite_fill_black", "wan-animate2-composite", float),
+        "composite_edge_clean": _require("composite_edge_clean", "wan-animate2-composite", int),
+        "mask_invert": _require("mask_invert", "wan-animate2-inpaint", int),
+        "scheduler": _require("scheduler", "wan-animate2-sampling", str),
+        "flow_shift": _require("flow_shift", "wan-animate2-sampling", float),
+        "latent_inpaint": _require("latent_inpaint", "wan-animate2-inpaint", int),
+        "inpaint_dim": _require("inpaint_dim", "wan-animate2-inpaint", float),
+        "dim_shrink": _require("dim_shrink", "wan-animate2-inpaint", int),
+        "dim_feather": _require("dim_feather", "wan-animate2-inpaint", float),
+        "face_from_ref": _require("face_from_ref", "wan-animate2-mode", int),
+        "composite_unpremul": _require("composite_unpremul", "wan-animate2-composite", float),
+        "prompt": _require("prompt", "wan-animate2-prompt", str),
+        "negative_prompt": _opt("negative_prompt") or "",
+        "pose_strength": _require("pose_strength", "wan-animate2-pose", float),
+        "pose_start_percent": _require("pose_start_percent", "wan-animate2-pose", float),
+        "pose_end_percent": _require("pose_end_percent", "wan-animate2-pose", float),
+        "reference_image_strength": _require("reference_image_strength", "wan-animate2-pose", float),
+        "segment_frame_length": _require("segment_frame_length", "wan-animate2-pose", int),
+        "height": _require("height", "wan-animate2-sampling", int),
+        "width": _require("width", "wan-animate2-sampling", int),
+        "steps": _require("steps", "wan-animate2-sampling", int),
+        "guidance_scale": _require("guidance_scale", "wan-animate2-sampling", float),
+        "seed": _require("seed", "wan-animate2-sampling", int),
     }
     if model_id:
         inputs["model"] = ref(model_id)
@@ -90,11 +110,11 @@ def main():
     # **LoRA / 打光 / 预计算文本向量（2026-11-16）**
     for _k in ("lora", "relight_lora", "prompt_embeds_path",
                "negative_embeds_path"):
-        _v = param(_k, "")
+        _v = _opt(_k)
         if _v:
             inputs[_k] = _v
-    inputs["relight_scale"] = param("relight_scale", 1.0, float)
-    _fbc = param("fbc_threshold", 0.0, float)
+    inputs["relight_scale"] = _require("relight_scale", "wan-animate2-lora", float)
+    _fbc = _opt("fbc_threshold")
     if _fbc:
         inputs["fbc_threshold"] = _fbc
     if bg_id:

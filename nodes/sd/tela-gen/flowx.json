@@ -1,8 +1,8 @@
 {
   "name": "tela-gen",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "displayName": "tela 生成（H3）",
-  "description": "tela 生成（H3，走 /v1/videos 异步 + 进度上报；静图走 /v1/images）。refs 顺序即语义（<Picture 1..N> → <Video 1> → <Audio 1>，结构化 size/window/prompt_only）。支持 T2V/Ref2VA/FL2V/静图/首尾帧；新增 extend 续接 / dub 配音 / Fun ControlNet-Union v2 / 链式 upscaler / latent upscaler / guidance+slg / refmod 预编码参考。需先跑 tela-load",
+  "description": "**1.1.0 起只做「提交 + 轮询 + 取结果」**：核心参数不再内置默认值，必须由上游编排节点绑定（缺参数会点名该接哪个节点）；高级功能参数不接即不传。tela 生成（H3，走 /v1/videos 异步 + 进度上报；静图走 /v1/images）。refs 顺序即语义（<Picture 1..N> → <Video 1> → <Audio 1>，结构化 size/window/prompt_only）。支持 T2V/Ref2VA/FL2V/静图/首尾帧；新增 extend 续接 / dub 配音 / Fun ControlNet-Union v2 / 链式 upscaler / latent upscaler / guidance+slg / refmod 预编码参考。需先跑 tela-load",
   "category": "video",
   "language": "python",
   "inputs": [],
@@ -47,255 +47,286 @@
     {
       "name": "service_url",
       "type": "string",
-      "required": true,
-      "description": "推理服务地址"
+      "description": "推理服务地址",
+      "required": true
     },
     {
       "name": "service_url_host",
       "type": "string",
+      "description": "Studio 宿主机侧可达地址（留空同 service_url）",
       "required": false,
-      "description": "Studio 宿主机侧可达地址（留空同 service_url）"
+      "default": ""
     },
     {
       "name": "image",
       "type": "string",
+      "description": "主参考图对象 ID（<Picture 1>，如 LoadImage.image / Gen.image）；多参考图用 image_refs 逗号补充",
       "required": false,
-      "description": "主参考图对象 ID（<Picture 1>，如 LoadImage.image / Gen.image）；多参考图用 image_refs 逗号补充"
+      "default": ""
     },
     {
       "name": "image_refs",
       "type": "string",
+      "description": "补充参考图对象 ID，逗号分隔（排 image 之后，编号顺延）",
       "required": false,
-      "description": "补充参考图对象 ID，逗号分隔（排 image 之后，编号顺延）"
+      "default": ""
     },
     {
       "name": "guide",
       "type": "string",
+      "description": "驱动视频对象 ID（<Video 1>，LoadVideo.video 等）——ref2va 人物替换/动作驱动",
       "required": false,
-      "description": "驱动视频对象 ID（<Video 1>，LoadVideo.video 等）——ref2va 人物替换/动作驱动"
+      "default": ""
     },
     {
       "name": "audio",
       "type": "string",
+      "description": "音频参考对象 ID（<Audio 1>，LoadAudio.audio）",
       "required": false,
-      "description": "音频参考对象 ID（<Audio 1>，LoadAudio.audio）"
+      "default": ""
     },
     {
       "name": "prompt",
       "type": "string",
-      "required": true,
-      "description": "正向提示词。Ref2VA 用六段结构化格式（subject_definitions/summary/...）效果远好于单句"
+      "description": "（接 tela-prompt.prompt）正向提示词。Ref2VA 用六段结构化格式（subject_definitions/summary/...）效果远好于单句",
+      "required": true
     },
     {
       "name": "prompt_neg",
       "type": "string",
-      "default": "",
-      "description": "负向提示词（仅 cfg>1.0 时生效）"
+      "description": "负向提示词（仅 cfg>1.0 时生效）",
+      "required": false,
+      "default": ""
     },
     {
       "name": "size",
       "type": "string",
-      "default": "0.92mp",
-      "description": "输出分辨率：WxH（32 倍数，如 736x1312）或 Xmp（如 0.92mp/4mp/16mp）。留空=跟随 guide 画幅"
+      "description": "（接 tela-size.size）输出分辨率：WxH（32 倍数，如 736x1312）或 Xmp（如 0.92mp/4mp/16mp）。留空=跟随 guide 画幅",
+      "required": true
     },
     {
       "name": "frames",
       "type": "integer",
-      "default": 0,
-      "description": "帧数：0=自动（图像输入→1 帧静图 / guide→跟随长度）；视频须 17k+5（73/124/209/243）"
+      "description": "（接 tela-size.frames）帧数：0=自动（图像输入→1 帧静图 / guide→跟随长度）；视频须 17k+5（73/124/209/243）",
+      "required": true
     },
     {
       "name": "seed",
       "type": "integer",
-      "default": -1,
-      "description": "随机种子（-1=随机）"
+      "description": "（接 tela-sampling.seed）随机种子（-1=随机）",
+      "required": true
     },
     {
       "name": "sampler",
       "type": "string",
-      "default": "",
-      "description": "采样器 lcm|euler|piflow（空=lcm 默认；piflow 供 pi-H3 适配器）"
+      "description": "（接 tela-sampling.sampler）采样器 lcm|euler|piflow（空=lcm 默认；piflow 供 pi-H3 适配器）",
+      "required": true
     },
     {
       "name": "steps",
       "type": "integer",
-      "default": 0,
-      "description": "步数（0=调度表默认长度；lcm 默认 6 步）"
+      "description": "（接 tela-sampling.steps）步数（0=调度表默认长度；lcm 默认 6 步）",
+      "required": true
     },
     {
       "name": "cfg",
       "type": "float",
-      "default": 1.0,
-      "description": "CFG 强度（1.0=无 CFG；>1.0 需配 prompt_neg）"
+      "description": "（接 tela-sampling.cfg）CFG 强度（1.0=无 CFG；>1.0 需配 prompt_neg）",
+      "required": true
     },
     {
       "name": "shift",
       "type": "string",
-      "default": "",
-      "description": "双时钟流偏移 V/A（空=引擎默认 12/3；LightX2V 8 步用 6/3）。经 options 透传"
+      "description": "双时钟流偏移 V/A（空=引擎默认 12/3；LightX2V 8 步用 6/3）。经 options 透传",
+      "required": false,
+      "default": ""
     },
     {
       "name": "audio_mode",
       "type": "string",
-      "default": "",
-      "description": "音频模式 forced|generate|none（空=跟随 guide 有无）"
+      "description": "音频模式 forced|generate|none（空=跟随 guide 有无）",
+      "required": false,
+      "default": ""
     },
     {
       "name": "ref_mp",
       "type": "float",
-      "default": 0.92,
-      "description": "参考图目标分辨率（mp，tela Lanczos 重采样到 32 倍数；0=原图直传）"
+      "description": "（接 tela-refs.ref_mp）参考图目标分辨率（mp，tela Lanczos 重采样到 32 倍数；0=原图直传）",
+      "required": true
     },
     {
       "name": "crf",
       "type": "integer",
-      "default": 16,
-      "description": "H.264 CRF（0 无损 ~51 低质量）"
+      "description": "（接 tela-sampling.crf）H.264 CRF（0 无损 ~51 低质量）",
+      "required": true
     },
     {
       "name": "window_frames",
       "type": "integer",
-      "default": 0,
-      "description": "长视频时间窗长度（如 141；0=单次全景）——60s+ 长视频用，显存恒定"
+      "description": "长视频时间窗长度（如 141；0=单次全景）——60s+ 长视频用，显存恒定",
+      "required": false,
+      "default": ""
     },
     {
       "name": "window_overlap",
       "type": "integer",
-      "default": 0,
-      "description": "窗口重叠帧数（如 39）"
+      "description": "窗口重叠帧数（如 39）",
+      "required": false,
+      "default": ""
     },
     {
       "name": "window_blend",
       "type": "string",
-      "default": "",
-      "description": "接缝混合：auto/average（引导 V2V）/pin（无引导钉历史）"
+      "description": "接缝混合：auto/average（引导 V2V）/pin（无引导钉历史）",
+      "required": false,
+      "default": ""
     },
     {
       "name": "extra_options",
       "type": "string",
-      "default": "",
-      "description": "追加 options key=value 逗号分隔（如 ref_cache=dna,step_cache=tea）"
+      "description": "追加 options key=value 逗号分隔（如 ref_cache=dna,step_cache=tea）",
+      "required": false,
+      "default": ""
     },
     {
       "name": "render_timeout",
       "type": "integer",
-      "default": 3600,
-      "description": "/render HTTP 超时秒数（tela 同步接口，长视频窗口化会很久）"
+      "description": "/render HTTP 超时秒数（tela 同步接口，长视频窗口化会很久）",
+      "required": false,
+      "default": ""
     },
     {
       "name": "service_token",
       "type": "string",
+      "description": "推理服务访问令牌",
       "required": false,
-      "description": "推理服务访问令牌"
+      "default": ""
     },
     {
       "name": "job_timeout",
       "type": "integer",
-      "default": 4200,
-      "description": "job 超时秒数"
+      "description": "job 超时秒数",
+      "required": false,
+      "default": ""
     },
     {
       "name": "poll_interval",
       "type": "integer",
-      "default": 5,
-      "description": "轮询间隔秒数"
+      "description": "轮询间隔秒数",
+      "required": false,
+      "default": ""
     },
     {
       "name": "extend_video",
       "type": "string",
+      "description": "续接源视频对象 ID（LoadVideo.video，对应 --extend <clip>）：无缝续接视频+音频（输出总帧数由 frames 指定，如 124；源片锁定初始 5+17k 帧）。需 ≥5 帧视频；与 dub_video/control 互斥（见 tela 硬约束）",
       "required": false,
-      "description": "续接源视频对象 ID（LoadVideo.video，对应 --extend <clip>）：无缝续接视频+音频（输出总帧数由 frames 指定，如 124；源片锁定初始 5+17k 帧）。需 ≥5 帧视频；与 dub_video/control 互斥（见 tela 硬约束）"
+      "default": ""
     },
     {
       "name": "extend_spec",
       "type": "string",
+      "description": "--extend 修饰符（冒号分隔，可省首冒号）：如 '39'（最多锚 39 帧）、'at=-22'（锚在结尾）、'soft'（软条件，支持任意帧与 --canvas）、'no-audio'（跳过源音轨）",
       "required": false,
-      "description": "--extend 修饰符（冒号分隔，可省首冒号）：如 '39'（最多锚 39 帧）、'at=-22'（锚在结尾）、'soft'（软条件，支持任意帧与 --canvas）、'no-audio'（跳过源音轨）"
+      "default": ""
     },
     {
       "name": "dub_video",
       "type": "string",
+      "description": "待配音视频对象 ID（LoadVideo.video，对应 --dub）：锁 100% 源视频 latent、只生成同步音轨并 -c:v copy 无损重封装（视频流像素级不变）。audio_mode 空=引擎默认 generate；与 extend/control/upscaler/window 等互斥",
       "required": false,
-      "description": "待配音视频对象 ID（LoadVideo.video，对应 --dub）：锁 100% 源视频 latent、只生成同步音轨并 -c:v copy 无损重封装（视频流像素级不变）。audio_mode 空=引擎默认 generate；与 extend/control/upscaler/window 等互斥"
+      "default": ""
     },
     {
       "name": "control_video",
       "type": "string",
+      "description": "ControlNet 控制视频对象 ID（depth/pose/canny 预处理视频，自动 fit_cover 到输出画幅并末帧钳制）；需同时给 controlnet",
       "required": false,
-      "description": "ControlNet 控制视频对象 ID（depth/pose/canny 预处理视频，自动 fit_cover 到输出画幅并末帧钳制）；需同时给 controlnet"
+      "default": ""
     },
     {
       "name": "control_image",
       "type": "string",
+      "description": "ControlNet 控制图片对象 ID（静图结构控制，整段保持）；需同时给 controlnet。与 control_video 二选一",
       "required": false,
-      "description": "ControlNet 控制图片对象 ID（静图结构控制，整段保持）；需同时给 controlnet。与 control_video 二选一"
+      "default": ""
     },
     {
       "name": "controlnet",
       "type": "string",
+      "description": "Fun ControlNet-Union v2 规格 `<文件名>[:strength[:start[:end]]]`（默认 1.0:0.0:1.0，如 minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot.safetensors:1.0:0.0:0.75）。需 model_patches/ 权重 + H3 INT8/BF16 模型；不支持 w4a8 int4；与 canvas/mask/facefix/window/cache 互斥",
       "required": false,
-      "description": "Fun ControlNet-Union v2 规格 `<文件名>[:strength[:start[:end]]]`（默认 1.0:0.0:1.0，如 minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot.safetensors:1.0:0.0:0.75）。需 model_patches/ 权重 + H3 INT8/BF16 模型；不支持 w4a8 int4；与 canvas/mask/facefix/window/cache 互斥"
+      "default": ""
     },
     {
       "name": "upscaler",
       "type": "string",
+      "description": "链式像素超分（生成完成后自动释放 DiT 再超分，保留 FPS 与音轨）：relayvsr:x2 / relayvsr:x4 / relayvsr:detail=0.85 / seedvr2:x2 / seedvr2-7b:x2。需 upscale_models/ 权重",
       "required": false,
-      "description": "链式像素超分（生成完成后自动释放 DiT 再超分，保留 FPS 与音轨）：relayvsr:x2 / relayvsr:x4 / relayvsr:detail=0.85 / seedvr2:x2 / seedvr2-7b:x2。需 upscale_models/ 权重"
+      "default": ""
     },
     {
       "name": "latent_upscaler",
       "type": "string",
+      "description": "Latent 空间提升 `<file>[:S1+S2][:denoise=d][:size=WxH|xN]`：split（如 :6+2:size=1920x1088，需 --steps=S1+S2，不支持 window）、refine（:denoise=0.5:size=...，支持 window）、只 lift（:size=...）。需 latent_upscale_models/ 权重",
       "required": false,
-      "description": "Latent 空间提升 `<file>[:S1+S2][:denoise=d][:size=WxH|xN]`：split（如 :6+2:size=1920x1088，需 --steps=S1+S2，不支持 window）、refine（:denoise=0.5:size=...，支持 window）、只 lift（:size=...）。需 latent_upscale_models/ 权重"
+      "default": ""
     },
     {
       "name": "guidance",
       "type": "string",
+      "description": "可组合 guidance（undistilled base H3，需 cfg>1.0 且不能 window）：zero-star[:zero-init] / apg[:eta[:norm_thresh[:momentum]]] / tcfg / norm=<strength>[:pre|:post] 逗号组合；off 清空",
       "required": false,
-      "description": "可组合 guidance（undistilled base H3，需 cfg>1.0 且不能 window）：zero-star[:zero-init] / apg[:eta[:norm_thresh[:momentum]]] / tcfg / norm=<strength>[:pre|:post] 逗号组合；off 清空"
+      "default": ""
     },
     {
       "name": "slg",
       "type": "string",
+      "description": "SLG 跳层引导 `<blocks>[:scale=<f>][:range=<a..b>][:rescale=<0..1>]`（默认 scale=3.0 range=0.01..0.15 rescale=0.0；off/none 关闭；不兼容 controlnet）",
       "required": false,
-      "description": "SLG 跳层引导 `<blocks>[:scale=<f>][:range=<a..b>][:rescale=<0..1>]`（默认 scale=3.0 range=0.01..0.15 rescale=0.0；off/none 关闭；不兼容 controlnet）"
+      "default": ""
     },
     {
       "name": "refmod",
       "type": "string",
+      "description": "预编码 RefMod 引用（逗号分隔 name[:strength[:copies]]，如 hero:1.0:1,voice:0.9）；RefMod 由 tela-refmod 节点预编码产出（$TELA_MODELS/refmods/<name>.safetensors），0ms VAE 编码，可与 raw 参考叠加",
       "required": false,
-      "description": "预编码 RefMod 引用（逗号分隔 name[:strength[:copies]]，如 hero:1.0:1,voice:0.9）；RefMod 由 tela-refmod 节点预编码产出（$TELA_MODELS/refmods/<name>.safetensors），0ms VAE 编码，可与 raw 参考叠加"
+      "default": ""
     },
     {
       "name": "ref_size",
       "type": "string",
+      "description": "覆盖图片 refs 的分辨率修饰（0.92mp / 640x768 / match / max）；空=用 ref_mp。match/max 对齐 ComfyUI ref_image_size 语义",
       "required": false,
-      "description": "覆盖图片 refs 的分辨率修饰（0.92mp / 640x768 / match / max）；空=用 ref_mp。match/max 对齐 ComfyUI ref_image_size 语义"
+      "default": ""
     },
     {
       "name": "ref_window",
       "type": "string",
+      "description": "图片 refs 的窗口作用域（0 / 0-2 / 0,2，对应 :w 后缀）：长视频分窗生成时限定该参考只作用于指定窗",
       "required": false,
-      "description": "图片 refs 的窗口作用域（0 / 0-2 / 0,2，对应 :w 后缀）：长视频分窗生成时限定该参考只作用于指定窗"
+      "default": ""
     },
     {
       "name": "prompt_only",
       "type": "integer",
-      "required": false,
       "description": "1=图片 refs 仅作 prompt-only 语义参考（不进 VAE 外观，对应 :prompt 后缀）；0=正常视觉参考",
-      "default": "0"
+      "required": false,
+      "default": ""
     },
     {
       "name": "guide_size",
       "type": "string",
+      "description": "驱动视频 ref 的分辨率（如 0.28mp，参考图用 ref_mp 的同款写法）；空=不降采样",
       "required": false,
-      "description": "驱动视频 ref 的分辨率（如 0.28mp，参考图用 ref_mp 的同款写法）；空=不降采样"
+      "default": ""
     },
     {
       "name": "guide_window",
       "type": "string",
+      "description": "驱动视频 ref 的窗口作用域（0 / 0-2 / 0,2）；长视频分窗时限定驱动视频只作用于指定窗",
       "required": false,
-      "description": "驱动视频 ref 的窗口作用域（0 / 0-2 / 0,2）；长视频分窗时限定驱动视频只作用于指定窗"
+      "default": ""
     }
   ],
   "executor": {
@@ -327,5 +358,49 @@
     "inference",
     "minimax-h3",
     "tela"
-  ]
+  ],
+  "env": {
+    "SERVICE_URL": "{{ Param.service_url }}",
+    "SERVICE_URL_HOST": "{{ Param.service_url_host }}",
+    "IMAGE": "{{ Param.image }}",
+    "IMAGE_REFS": "{{ Param.image_refs }}",
+    "GUIDE": "{{ Param.guide }}",
+    "AUDIO": "{{ Param.audio }}",
+    "PROMPT": "{{ Param.prompt }}",
+    "PROMPT_NEG": "{{ Param.prompt_neg }}",
+    "SIZE": "{{ Param.size }}",
+    "FRAMES": "{{ Param.frames }}",
+    "SEED": "{{ Param.seed }}",
+    "SAMPLER": "{{ Param.sampler }}",
+    "STEPS": "{{ Param.steps }}",
+    "CFG": "{{ Param.cfg }}",
+    "SHIFT": "{{ Param.shift }}",
+    "AUDIO_MODE": "{{ Param.audio_mode }}",
+    "REF_MP": "{{ Param.ref_mp }}",
+    "CRF": "{{ Param.crf }}",
+    "WINDOW_FRAMES": "{{ Param.window_frames }}",
+    "WINDOW_OVERLAP": "{{ Param.window_overlap }}",
+    "WINDOW_BLEND": "{{ Param.window_blend }}",
+    "EXTRA_OPTIONS": "{{ Param.extra_options }}",
+    "RENDER_TIMEOUT": "{{ Param.render_timeout }}",
+    "SERVICE_TOKEN": "{{ Param.service_token }}",
+    "JOB_TIMEOUT": "{{ Param.job_timeout }}",
+    "POLL_INTERVAL": "{{ Param.poll_interval }}",
+    "EXTEND_VIDEO": "{{ Param.extend_video }}",
+    "EXTEND_SPEC": "{{ Param.extend_spec }}",
+    "DUB_VIDEO": "{{ Param.dub_video }}",
+    "CONTROL_VIDEO": "{{ Param.control_video }}",
+    "CONTROL_IMAGE": "{{ Param.control_image }}",
+    "CONTROLNET": "{{ Param.controlnet }}",
+    "UPSCALER": "{{ Param.upscaler }}",
+    "LATENT_UPSCALER": "{{ Param.latent_upscaler }}",
+    "GUIDANCE": "{{ Param.guidance }}",
+    "SLG": "{{ Param.slg }}",
+    "REFMOD": "{{ Param.refmod }}",
+    "REF_SIZE": "{{ Param.ref_size }}",
+    "REF_WINDOW": "{{ Param.ref_window }}",
+    "PROMPT_ONLY": "{{ Param.prompt_only }}",
+    "GUIDE_SIZE": "{{ Param.guide_size }}",
+    "GUIDE_WINDOW": "{{ Param.guide_window }}"
+  }
 }

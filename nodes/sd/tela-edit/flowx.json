@@ -1,8 +1,8 @@
 {
   "name": "tela-edit",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "displayName": "tela 局部重绘/修脸",
-  "description": "tela 局部重绘与修脸（v0.5.21 canvas+mask）：底片 video/image + 遮罩（白=重绘 黑=锁定，0..256 反转/外扩/羽化）→ 潜空间编辑；denoise 控制保结构还是换内容；facefix=1 内置裁脸放大重绘贴回（3~7× 快于整帧）。支持 ref_image/refmod 身份参考与链式超分；视频底片默认保留原音轨",
+  "description": "**1.1.0 起只做「提交 + 轮询 + 取结果」**：核心参数不再内置默认值，必须由上游编排节点绑定（缺参数会点名该接哪个节点）；高级功能参数不接即不传。tela 局部重绘与修脸（v0.5.21 canvas+mask）：底片 video/image + 遮罩（白=重绘 黑=锁定，0..256 反转/外扩/羽化）→ 潜空间编辑；denoise 控制保结构还是换内容；facefix=1 内置裁脸放大重绘贴回（3~7× 快于整帧）。支持 ref_image/refmod 身份参考与链式超分；视频底片默认保留原音轨",
   "category": "video",
   "language": "python",
   "inputs": [],
@@ -47,208 +47,210 @@
     {
       "name": "service_url",
       "type": "string",
-      "required": true,
-      "description": "推理服务地址"
+      "description": "推理服务地址",
+      "required": true
     },
     {
       "name": "service_url_host",
       "type": "string",
+      "description": "Studio 宿主机侧可达地址（留空同 service_url）",
       "required": false,
-      "description": "Studio 宿主机侧可达地址（留空同 service_url）"
+      "default": ""
     },
     {
       "name": "video",
       "type": "string",
+      "description": "底片视频对象 ID（LoadVideo.video；与 image 二选一）",
       "required": false,
-      "default": "",
-      "description": "底片视频对象 ID（LoadVideo.video；与 image 二选一）"
+      "default": ""
     },
     {
       "name": "image",
       "type": "string",
+      "description": "底片图片对象 ID（LoadImage.image 等；与 video 二选一）",
       "required": false,
-      "default": "",
-      "description": "底片图片对象 ID（LoadImage.image 等；与 video 二选一）"
+      "default": ""
     },
     {
       "name": "mask_video",
       "type": "string",
+      "description": "遮罩视频对象 ID（白=重绘 / 黑=锁定；与 mask_image 二选一；与 video 底片配套）",
       "required": false,
-      "default": "",
-      "description": "遮罩视频对象 ID（白=重绘 / 黑=锁定；与 mask_image 二选一；与 video 底片配套）"
+      "default": ""
     },
     {
       "name": "mask_image",
       "type": "string",
+      "description": "遮罩图片对象 ID（白=重绘 / 黑=锁定；静态遮罩，RGB 亮度；与 video/image 底片均可配套）",
       "required": false,
-      "default": "",
-      "description": "遮罩图片对象 ID（白=重绘 / 黑=锁定；静态遮罩，RGB 亮度；与 video/image 底片均可配套）"
+      "default": ""
     },
     {
       "name": "ref_image",
       "type": "string",
+      "description": "可选身份/内容参考图对象 ID（如修脸参考人像；经 refs 传给模型）",
       "required": false,
-      "default": "",
-      "description": "可选身份/内容参考图对象 ID（如修脸参考人像；经 refs 传给模型）"
+      "default": ""
     },
     {
       "name": "prompt",
       "type": "string",
-      "required": true,
-      "description": "正向提示词（描述重绘区域目标内容 / 修脸表情细节）"
+      "description": "（接 tela-prompt.prompt）正向提示词（描述重绘区域目标内容 / 修脸表情细节）",
+      "required": true
     },
     {
       "name": "prompt_neg",
       "type": "string",
+      "description": "负向提示词（仅 cfg>1.0 时生效）",
       "required": false,
-      "default": "",
-      "description": "负向提示词（仅 cfg>1.0 时生效）"
+      "default": ""
     },
     {
       "name": "denoise",
       "type": "float",
-      "default": 1.0,
-      "description": "去噪强度（0.55~0.75 保结构/修脸；0.85~1.0 换内容/换背景）"
+      "description": "（接 tela-edit-mask.denoise）去噪强度（0.55~0.75 保结构/修脸；0.85~1.0 换内容/换背景）",
+      "required": true
     },
     {
       "name": "size",
       "type": "string",
-      "required": false,
-      "default": "",
-      "description": "输出分辨率（WxH 或 Xmp；空=继承底片尺寸，32 对齐）"
+      "description": "（接 tela-size.size）输出分辨率（WxH 或 Xmp；空=继承底片尺寸，32 对齐）",
+      "required": true
     },
     {
       "name": "frames",
       "type": "integer",
-      "default": 0,
-      "description": "帧数（0=自动跟随视频底片；不超过底片帧数）"
+      "description": "（接 tela-size.frames）帧数（0=自动跟随视频底片；不超过底片帧数）",
+      "required": true
     },
     {
       "name": "seed",
       "type": "integer",
-      "default": -1,
-      "description": "随机种子（-1=随机）"
+      "description": "（接 tela-sampling.seed）随机种子（-1=随机）",
+      "required": true
     },
     {
       "name": "facefix",
       "type": "integer",
-      "default": 0,
-      "description": "1=内置裁脸放大重绘贴回（自动 union mask bbox +50% padding，≥0.26MP，3~7× 快于整帧；需 mask；拒绝 keyframes）"
+      "description": "（接 tela-edit-mask.facefix）1=内置裁脸放大重绘贴回（自动 union mask bbox +50% padding，≥0.26MP，3~7× 快于整帧；需 mask；拒绝 keyframes）",
+      "required": true
     },
     {
       "name": "mask_invert",
       "type": "integer",
-      "default": 0,
-      "description": "1=反转遮罩黑白（白=重绘→黑=保留），先 invert 再 grow/feather"
+      "description": "（接 tela-edit-mask.mask_invert）1=反转遮罩黑白（白=重绘→黑=保留），先 invert 再 grow/feather",
+      "required": true
     },
     {
       "name": "mask_grow",
       "type": "integer",
-      "default": 0,
-      "description": "遮罩白色区域外扩像素数（0..256；紧贴边缘建议 8）"
+      "description": "（接 tela-edit-mask.mask_grow）遮罩白色区域外扩像素数（0..256；紧贴边缘建议 8）",
+      "required": true
     },
     {
       "name": "mask_feather",
       "type": "integer",
-      "default": 0,
-      "description": "遮罩边缘高斯羽化像素数（0..256；建议 8~12）"
+      "description": "（接 tela-edit-mask.mask_feather）遮罩边缘高斯羽化像素数（0..256；建议 8~12）",
+      "required": true
     },
     {
       "name": "diff_diffusion",
       "type": "string",
-      "required": false,
-      "default": "",
-      "description": "Differential Diffusion：auto | on | off（灰度遮罩软融合；空=引擎自动）"
+      "description": "（接 tela-edit-mask.diff_diffusion）Differential Diffusion：auto | on | off（灰度遮罩软融合；空=引擎自动）",
+      "required": true
     },
     {
       "name": "audio_mode",
       "type": "string",
+      "description": "音频模式 forced|generate|none 或 forced:<start>-<end>（空=跟随底片：有音轨自动保留）",
       "required": false,
-      "default": "",
-      "description": "音频模式 forced|generate|none 或 forced:<start>-<end>（空=跟随底片：有音轨自动保留）"
+      "default": ""
     },
     {
       "name": "sampler",
       "type": "string",
-      "required": false,
-      "default": "",
-      "description": "采样器 lcm|euler|piflow（空=lcm 默认）"
+      "description": "（接 tela-sampling.sampler）采样器 lcm|euler|piflow（空=lcm 默认）",
+      "required": true
     },
     {
       "name": "steps",
       "type": "integer",
-      "default": 0,
-      "description": "步数（0=默认；--denoise<1 会自动缩减步数）"
+      "description": "（接 tela-sampling.steps）步数（0=默认；--denoise<1 会自动缩减步数）",
+      "required": true
     },
     {
       "name": "cfg",
       "type": "float",
-      "default": 1.0,
-      "description": "CFG 强度（1.0=无 CFG）"
+      "description": "（接 tela-sampling.cfg）CFG 强度（1.0=无 CFG）",
+      "required": true
     },
     {
       "name": "shift",
       "type": "string",
+      "description": "双时钟流偏移 V/A（空=引擎默认 12/3）",
       "required": false,
-      "default": "",
-      "description": "双时钟流偏移 V/A（空=引擎默认 12/3）"
+      "default": ""
     },
     {
       "name": "refmod",
       "type": "string",
+      "description": "预编码 RefMod 引用（逗号分隔 name[:strength[:copies]]；如 hero_1mp）",
       "required": false,
-      "default": "",
-      "description": "预编码 RefMod 引用（逗号分隔 name[:strength[:copies]]；如 hero_1mp）"
+      "default": ""
     },
     {
       "name": "ref_mp",
       "type": "float",
-      "default": 0.92,
-      "description": "ref_image 目标分辨率 MP（0=原图直传）"
+      "description": "（接 tela-edit-refs.ref_mp）ref_image 目标分辨率 MP（0=原图直传）",
+      "required": true
     },
     {
       "name": "upscaler",
       "type": "string",
+      "description": "可选链式超分（relayvsr:x2 / seedvr2-7b 等；编辑完成后自动释放再超分）",
       "required": false,
-      "default": "",
-      "description": "可选链式超分（relayvsr:x2 / seedvr2-7b 等；编辑完成后自动释放再超分）"
+      "default": ""
     },
     {
       "name": "extra_options",
       "type": "string",
+      "description": "追加 options key=value，逗号分隔",
       "required": false,
-      "default": "",
-      "description": "追加 options key=value，逗号分隔"
+      "default": ""
     },
     {
       "name": "crf",
       "type": "integer",
-      "default": 16,
-      "description": "H.264 CRF（仅视频输出）"
+      "description": "（接 tela-sampling.crf）H.264 CRF（仅视频输出）",
+      "required": true
     },
     {
       "name": "render_timeout",
       "type": "integer",
-      "default": 3600,
-      "description": "render 超时秒数"
+      "description": "render 超时秒数",
+      "required": false,
+      "default": ""
     },
     {
       "name": "job_timeout",
       "type": "integer",
-      "default": 900,
-      "description": "job 超时秒数"
+      "description": "job 超时秒数",
+      "required": false,
+      "default": ""
     },
     {
       "name": "poll_interval",
       "type": "integer",
-      "default": 5,
-      "description": "轮询间隔秒数"
+      "description": "轮询间隔秒数",
+      "required": false,
+      "default": ""
     },
     {
       "name": "service_token",
       "type": "string",
+      "description": "推理服务访问令牌",
       "required": false,
-      "description": "推理服务访问令牌"
+      "default": ""
     }
   ],
   "executor": {
@@ -280,5 +282,39 @@
     "inference",
     "minimax-h3",
     "tela"
-  ]
+  ],
+  "env": {
+    "SERVICE_URL": "{{ Param.service_url }}",
+    "SERVICE_URL_HOST": "{{ Param.service_url_host }}",
+    "VIDEO": "{{ Param.video }}",
+    "IMAGE": "{{ Param.image }}",
+    "MASK_VIDEO": "{{ Param.mask_video }}",
+    "MASK_IMAGE": "{{ Param.mask_image }}",
+    "REF_IMAGE": "{{ Param.ref_image }}",
+    "PROMPT": "{{ Param.prompt }}",
+    "PROMPT_NEG": "{{ Param.prompt_neg }}",
+    "DENOISE": "{{ Param.denoise }}",
+    "SIZE": "{{ Param.size }}",
+    "FRAMES": "{{ Param.frames }}",
+    "SEED": "{{ Param.seed }}",
+    "FACEFIX": "{{ Param.facefix }}",
+    "MASK_INVERT": "{{ Param.mask_invert }}",
+    "MASK_GROW": "{{ Param.mask_grow }}",
+    "MASK_FEATHER": "{{ Param.mask_feather }}",
+    "DIFF_DIFFUSION": "{{ Param.diff_diffusion }}",
+    "AUDIO_MODE": "{{ Param.audio_mode }}",
+    "SAMPLER": "{{ Param.sampler }}",
+    "STEPS": "{{ Param.steps }}",
+    "CFG": "{{ Param.cfg }}",
+    "SHIFT": "{{ Param.shift }}",
+    "REFMOD": "{{ Param.refmod }}",
+    "REF_MP": "{{ Param.ref_mp }}",
+    "UPSCALER": "{{ Param.upscaler }}",
+    "EXTRA_OPTIONS": "{{ Param.extra_options }}",
+    "CRF": "{{ Param.crf }}",
+    "RENDER_TIMEOUT": "{{ Param.render_timeout }}",
+    "JOB_TIMEOUT": "{{ Param.job_timeout }}",
+    "POLL_INTERVAL": "{{ Param.poll_interval }}",
+    "SERVICE_TOKEN": "{{ Param.service_token }}"
+  }
 }

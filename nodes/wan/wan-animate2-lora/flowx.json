@@ -1,0 +1,90 @@
+{
+  "name": "wan-animate2-lora",
+  "displayName": "Wan Animate2 LoRA",
+  "description": "Wan-Animate-2 LoRA 编排（纯本地）：通用 lora（可逗号多挂）+ 官方 Relighting LoRA（治图层感）+ relight_scale，输出绑到 wan-animate2。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "wan",
+    "config"
+  ],
+  "icon": "🎨",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py"
+  ],
+  "parameters": [
+    {
+      "name": "lora",
+      "type": "string",
+      "required": false,
+      "description": "LoRA 规格（逗号分隔多挂，@强度）",
+      "default": ""
+    },
+    {
+      "name": "relight_lora",
+      "type": "string",
+      "required": false,
+      "description": "官方 Relighting LoRA（replace 专用，人物光照匹配背景，治图层感）",
+      "default": ""
+    },
+    {
+      "name": "relight_scale",
+      "type": "float",
+      "required": false,
+      "description": "Relighting LoRA 强度",
+      "default": "1.0"
+    }
+  ],
+  "env": {
+    "LORA": "{{ Param.lora }}",
+    "RELIGHT_LORA": "{{ Param.relight_lora }}",
+    "RELIGHT_SCALE": "{{ Param.relight_scale }}"
+  },
+  "outputs": [
+    {
+      "name": "lora",
+      "type": "string",
+      "description": "LoRA 规格"
+    },
+    {
+      "name": "relight_lora",
+      "type": "string",
+      "description": "打光 LoRA"
+    },
+    {
+      "name": "relight_scale",
+      "type": "float",
+      "description": "打光强度"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "摘要"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

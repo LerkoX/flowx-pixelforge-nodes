@@ -1,0 +1,142 @@
+{
+  "name": "tela-refs",
+  "displayName": "tela 参考作用域",
+  "description": "tela 参考图/引导视频作用域编排（纯本地）：ref_mp / ref_size / ref_window / prompt_only / guide_size / guide_window / refmod，校验格式与互斥，输出绑到 tela-gen。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "tela",
+    "config"
+  ],
+  "icon": "🎯",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py"
+  ],
+  "parameters": [
+    {
+      "name": "ref_mp",
+      "type": "float",
+      "required": false,
+      "description": "参考图目标分辨率（mp，tela Lanczos 重采样到 32 倍数；0=原图直传）",
+      "default": "0.92"
+    },
+    {
+      "name": "ref_size",
+      "type": "string",
+      "required": false,
+      "description": "覆盖图片 refs 的分辨率修饰（0.92mp / 640x768 / match / max）；空=用 ref_mp",
+      "default": ""
+    },
+    {
+      "name": "ref_window",
+      "type": "string",
+      "required": false,
+      "description": "图片 refs 的窗口作用域（0 / 0-2 / 0,2，对应 :w 后缀）：长视频分窗时限定该参考只作用于指定窗",
+      "default": ""
+    },
+    {
+      "name": "prompt_only",
+      "type": "integer",
+      "required": false,
+      "description": "1=图片 refs 仅作 prompt-only 语义参考（不进 VAE 外观）；0=正常视觉参考",
+      "default": "0"
+    },
+    {
+      "name": "guide_size",
+      "type": "string",
+      "required": false,
+      "description": "驱动视频 ref 的分辨率（如 0.28mp）；空=不降采样",
+      "default": ""
+    },
+    {
+      "name": "guide_window",
+      "type": "string",
+      "required": false,
+      "description": "驱动视频 ref 的窗口作用域（0 / 0-2 / 0,2）；长视频分窗时限定",
+      "default": ""
+    },
+    {
+      "name": "refmod",
+      "type": "string",
+      "required": false,
+      "description": "预编码 RefMod 引用（逗号分隔 name[:strength[:copies]]，如 hero:1.0:1,voice:0.9）；由 tela-refmod 节点产出",
+      "default": ""
+    }
+  ],
+  "env": {
+    "REF_MP": "{{ Param.ref_mp }}",
+    "REF_SIZE": "{{ Param.ref_size }}",
+    "REF_WINDOW": "{{ Param.ref_window }}",
+    "PROMPT_ONLY": "{{ Param.prompt_only }}",
+    "GUIDE_SIZE": "{{ Param.guide_size }}",
+    "GUIDE_WINDOW": "{{ Param.guide_window }}",
+    "REFMOD": "{{ Param.refmod }}"
+  },
+  "outputs": [
+    {
+      "name": "ref_mp",
+      "type": "float",
+      "description": "参考图目标分辨率"
+    },
+    {
+      "name": "ref_size",
+      "type": "string",
+      "description": "参考图分辨率覆盖"
+    },
+    {
+      "name": "ref_window",
+      "type": "string",
+      "description": "参考图窗口作用域"
+    },
+    {
+      "name": "prompt_only",
+      "type": "integer",
+      "description": "仅语义参考"
+    },
+    {
+      "name": "guide_size",
+      "type": "string",
+      "description": "引导视频分辨率"
+    },
+    {
+      "name": "guide_window",
+      "type": "string",
+      "description": "引导视频窗口作用域"
+    },
+    {
+      "name": "refmod",
+      "type": "string",
+      "description": "RefMod 引用"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "摘要"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

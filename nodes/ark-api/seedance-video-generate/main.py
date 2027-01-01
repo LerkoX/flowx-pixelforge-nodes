@@ -14,8 +14,7 @@ import signal
 import sys
 import time
 
-from ark_api import (DEFAULT_POLL_INTERVAL, SEEDANCE_MODELS, VIDEO_WAIT_TIMEOUT_DEFAULT,
-                     ArkClient, ArkError, ArkTaskInterrupted, ArkTaskTimeout,
+from ark_api import (ArkClient, ArkError, ArkTaskInterrupted, ArkTaskTimeout,
                      append_task_log, build_video_payload, extract_task_outputs, split_list)
 from flowx_client import emit, param
 
@@ -34,9 +33,11 @@ def _bool(name, default):
 
 
 def _tri_bool(name):
-    """三态：未设置/占位符 → None（不传该参数）；否则 True/False。"""
+    """三态：未设置/占位符/-1 → None（不传该参数）；否则 True/False。"""
     raw = param(name, "")
     if raw == "" or raw is None or _is_placeholder(raw):
+        return None
+    if str(raw).strip() == "-1":
         return None
     return str(raw).strip().lower() in ("1", "true", "yes", "on")
 
@@ -49,6 +50,20 @@ def _opt(name):
     return v
 
 
+def _require(name, source, cast=str):
+    """必填参数：1.1.0 起不再内置默认值，缺失即点名该接哪个编排节点。"""
+    v = param(name, "")
+    if v is None or (isinstance(v, str) and not v.strip()):
+        raise SystemExit(
+            "[error] seedance-video-generate: 缺少参数 %s —— 请接 %s 节点"
+            "（1.1.0 起不再内置默认值）" % (name, source))
+    try:
+        return cast(v)
+    except (TypeError, ValueError):
+        raise SystemExit("[error] seedance-video-generate: 参数 %s=%r 类型不合法（应为 %s）"
+                         % (name, v, cast.__name__))
+
+
 def _sanitize(s):
     import re
     return re.sub(r"[^A-Za-z0-9_.-]", "_", s or "seedance")
@@ -56,17 +71,23 @@ def _sanitize(s):
 
 def main():
     key = param("api_key", "") or os.environ.get("ARK_API_KEY", "")
+    if not key:
+        raise SystemExit("[error] seedance-video-generate: 缺少 api_key —— 请接 seedance-auth 节点"
+                         "或设置执行机环境变量 ARK_API_KEY")
     base_url = param("base_url", "") or None
     cli = ArkClient(key, base_url=base_url or "https://ark.cn-beijing.volces.com/api/v3")
 
-    model = param("model", SEEDANCE_MODELS[0])
-    wait_mode = (param("wait_mode", "submit_wait") or "submit_wait").strip()
-    prompt = param("prompt", "")
-    out_dir = os.path.expanduser(param("output_dir", "~/flowx-output"))
-    prefix = _sanitize(param("filename_prefix", "seedance"))
-    poll_interval = int(float(param("poll_interval", DEFAULT_POLL_INTERVAL) or DEFAULT_POLL_INTERVAL))
-    timeout = int(float(param("timeout", VIDEO_WAIT_TIMEOUT_DEFAULT) or VIDEO_WAIT_TIMEOUT_DEFAULT))
-    cancel_on_abort = _bool("cancel_on_abort", True)
+    prompt = _require("prompt", "seedance-prompt")
+    model = _require("model", "seedance-auth")
+    wait_mode = _require("wait_mode", "seedance-auth")
+    out_dir = os.path.expanduser(_require("output_dir", "seedance-auth"))
+    prefix = _sanitize(_require("filename_prefix", "seedance-auth"))
+    poll_interval = _require("poll_interval", "seedance-auth", int)
+    timeout = _require("timeout", "seedance-auth", int)
+    cancel_on_abort = str(_require("cancel_on_abort", "seedance-auth")).strip() in ("1", "true", "yes", "on")
+    _ratio = _require("ratio", "seedance-size")
+    _duration = _require("duration", "seedance-size")
+    _resolution = _require("resolution", "seedance-size")
     log_path = os.path.join(out_dir, ".ark_tasks.jsonl")
 
     stop = {"flag": False}
@@ -112,8 +133,8 @@ def main():
             ref_images=split_list(param("ref_images", "")),
             ref_videos=split_list(param("ref_videos", "")),
             ref_audios=split_list(param("ref_audio", "")),
-            ratio=_opt("ratio"), duration=_opt("duration"),
-            resolution=_opt("resolution"),
+            ratio=_opt("ratio") or _ratio, duration=_opt("duration") or _duration,
+            resolution=_opt("resolution") or _resolution,
             generate_audio=_tri_bool("generate_audio"),
             watermark=_tri_bool("watermark"),
             output_format=_opt("output_format"),

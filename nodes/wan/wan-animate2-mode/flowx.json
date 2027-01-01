@@ -1,0 +1,77 @@
+{
+  "name": "wan-animate2-mode",
+  "displayName": "Wan Animate2 模式",
+  "description": "Wan-Animate-2 模式编排（纯本地）：mode（auto/animate/replace）+ face_from_ref（脸部来源），输出绑到 wan-animate2。",
+  "version": "1.0.0",
+  "author": "LerkoX",
+  "tags": [
+    "video",
+    "wan",
+    "config"
+  ],
+  "icon": "🎭",
+  "language": "python",
+  "entry": "main.py",
+  "files": [
+    "flowx_client.py"
+  ],
+  "parameters": [
+    {
+      "name": "mode",
+      "type": "string",
+      "required": false,
+      "description": "auto=有 bg+mask 自动 replace，否则 animate；也可显式指定 animate / replace",
+      "default": "auto"
+    },
+    {
+      "name": "face_from_ref",
+      "type": "integer",
+      "required": false,
+      "description": "1=脸部用参考图（推荐，身份更稳）；0=用 face_video",
+      "default": "1"
+    }
+  ],
+  "env": {
+    "MODE": "{{ Param.mode }}",
+    "FACE_FROM_REF": "{{ Param.face_from_ref }}"
+  },
+  "outputs": [
+    {
+      "name": "mode",
+      "type": "string",
+      "description": "模式"
+    },
+    {
+      "name": "face_from_ref",
+      "type": "integer",
+      "description": "脸部来源"
+    },
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "摘要"
+    },
+    {
+      "name": "warnings",
+      "type": "string",
+      "description": "提示/警告（空=无）"
+    }
+  ],
+  "extract": {
+    "type": "codec-block"
+  },
+  "ui": {
+    "entry": "ui/node-widget.js",
+    "width": 320,
+    "height": -1,
+    "collapsed": false,
+    "apiVersion": 1
+  },
+  "timeout": 60,
+  "executor": {
+    "supportedTypes": [
+      "local"
+    ],
+    "preferredType": "local"
+  }
+}

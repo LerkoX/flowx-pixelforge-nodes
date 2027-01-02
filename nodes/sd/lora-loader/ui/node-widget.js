@@ -76,7 +76,7 @@
  *                    原视频两条链同 compareInput：① 优先 props.media.input_a /
  *                    .input_b（节点 FLOWX_MEDIA kind='input_a'/'input_b' 物化产物，
  *                    持久）；② 降级 outputs.__inputs_resolved 对象 id 经节点级
- *                    代理 GET /videos/{id}。契约细节见 docs/plans/video-widget-contract.md
+ *                    代理 GET /videos/{id}。
  *   mediaImageOutput （可选）输出键名（如 'file_path'）：显示落盘结果图
  *                    （同上媒体端点 + lightbox）
  *   mediaVideoOutput （可选）输出键名（如 'file_path'）：内嵌 <video> 播放
@@ -115,7 +115,7 @@
  *   输出。未启用的块 display:none 不占位。
  */
 
-// ---- 主题语义色（浅色主题适配 P1，docs/plans/widget-light-theme-audit.md ③.3）----
+// ---- 主题语义色（浅色主题适配）----
 // flowx-studio 在 :root[data-theme='dark'|'light'] 注入 --nw-* 变量；var() 第二
 // 参数 = 深色原值兜底：旧版 Studio（未注入变量）或深色模式下观感与硬编码时代
 // 逐色相等。状态色吃 Studio 已有的 --status-*（浅色自动跟随 GlowNode 同款浅色板）。
@@ -481,7 +481,7 @@ function buildVideoLightbox(src, caption, startTime, onClose) {
 
 // A/B **对比全功能弹窗**：两侧视频叠加 + 分割线 + A/B 角标 + 主侧（A）胶片条驱动
 // 从侧 + 同步播放/暂停 + 单帧步进 + 帧号。
-// 同步语义与节点内对比区完全一致（docs/plans/video-widget-contract.md §6）：A 是主
+// 同步语义与节点内对比区完全一致：A 是主
 // 时钟，seek 联动 B，播放中偏差 > 0.05s 校正 B。
 // opts: { srcA, srcB, caption, onClose, fps }
 function buildCompareVideoLightbox(opts) {
@@ -2835,7 +2835,7 @@ function createNodeWidget(spec) {
     // ---- 视频对比区（spec.videoCompare）：节点内=轻预览（分割线 + A/B 角标）----
     // 用法：videoCompare: ['video_a', 'video_b']（左=A 侧输入键, 右=B 侧输入键）。
     // 数据源链路与 compareInput 完全同构（节点包按同一契约 emit，见
-    // docs/plans/video-widget-contract.md）：
+    // 契约）：
     //   ① 优先 cur.media['input_a'] / cur.media['input_b']——节点执行时经
     //      FLOWX_MEDIA{kind:'input_a'|'input_b'} 物化到 Studio 媒体缓存的输入视频
     //      （推理服务对象是内存态，GC/重启/TTL 后必 404；物化产物才持久可读）；

@@ -27,8 +27,6 @@ Studio 通过 `node import` 导入这些包；docker 执行时从共享镜像
 - 原 `pipeline/` 历史 yaml 已废弃删除；流水线在 Studio 画布维护（`flowx-studio workflow list --json` 导出）。
 - 跨仓测试：推理服务 `inference-server/tests/test_*_plugin.py` 需要本仓代码，用 `FLOWX_NODES_DIR`
   或并列同级目录 `../flowx-pixelforge-nodes` 定位。
-- 历史上按批次（B3/B4/B5/B7）验收的过程记录已移入 [docs/batches.md](docs/batches.md)；
-  其中引用的 `dev-plan §xx` 指 flowx-pixelforge 仓的 `docs/dev-plan.md`（拆分前历史文档）。
 
 ## 目录结构
 

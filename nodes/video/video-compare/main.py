@@ -1,6 +1,6 @@
 """video-compare：两路视频 A/B 对比展示（纯展示节点，不做任何视频处理）。
 
-契约见 docs/plans/video-widget-contract.md（画布 videoCompare 渲染区）：
+画布 videoCompare 渲染区契约：
 
 - emit_media(kind='input_a'/'input_b')：把两侧视频**物化**到 Studio 媒体缓存——推理
   服务的 VIDEO 对象是内存态，GC / 服务重启 / 对象 TTL（1 小时）后 `/videos/{id}` 必

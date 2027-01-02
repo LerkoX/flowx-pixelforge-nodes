@@ -142,7 +142,7 @@ python3 _tools/reimport-nodes.py --check # 5) Studio 快照巡检（版本/镜�
 
 ## Contributing
 
-欢迎提交 Pull Request。首次贡献请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)（含 CLA 签署说明）。
+欢迎提交 Pull Request。首次贡献请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 引用与致谢
 

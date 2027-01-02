@@ -69,8 +69,14 @@ def main():
           lambda: expect_error(lambda: ts.resolve_size("704x400", 124), "32 的倍数"))
     check("size 帧数契约被拒",
           lambda: expect_error(lambda: ts.resolve_size("640x352", 100), "17n+5"))
+    for bad_f in (5, 22, 39, 56):
+        check("size 小于 73 帧被拒(%d)" % bad_f,
+              lambda f=bad_f: expect_error(lambda: ts.resolve_size("640x352", f), "17n+5"))
+    check("size 73 帧边界合法", lambda: ts.resolve_size("640x352", 73)["frames"] == 73)
     check("size 非法格式被拒",
           lambda: expect_error(lambda: ts.resolve_size("abc", 124), "WxH"))
+    check("size 0mp 被拒",
+          lambda: expect_error(lambda: ts.resolve_size("0mp", 124), "大于 0"))
 
     def t_size_auto():
         r = ts.resolve_size("0.92mp", 0)
@@ -121,6 +127,10 @@ def main():
     check("longvideo 窗口", t_long)
     check("longvideo 窗口帧数契约",
           lambda: expect_error(lambda: lv.resolve_longvideo(100, 0, ""), "17n+5"))
+    for bad_f in (5, 22, 39, 56):
+        check("longvideo 小于 73 帧被拒(%d)" % bad_f,
+              lambda f=bad_f: expect_error(lambda: lv.resolve_longvideo(f, 0, ""), "17n+5"))
+    check("longvideo 73 帧边界合法", lambda: lv.resolve_longvideo(73, 0, ""))
     check("longvideo 重叠>=窗口",
           lambda: expect_error(lambda: lv.resolve_longvideo(124, 124, ""), "必须小于"))
     check("longvideo 互斥",
@@ -180,6 +190,10 @@ def main():
     for f in FAIL:
         print("  ✗", f)
     return 1 if FAIL else 0
+
+
+def test_tela_split():
+    assert main() == 0
 
 
 if __name__ == "__main__":

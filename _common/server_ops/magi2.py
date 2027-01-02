@@ -28,7 +28,7 @@ import urllib.error
 import urllib.request
 
 # OP_VERSION 由 nodes/_tools/sync-common.py 依本文件内容自动改写（幂等），禁止手改。
-OP_VERSION = "27d4cdd7df34"
+OP_VERSION = "ed0e101014de"
 OP_FAMILY = "magi2"
 
 
@@ -466,7 +466,14 @@ def _ext_engine_name(port):
     return f"magi2@{int(port)}"
 
 
-def _register_ext_engine(port, st=None, vram_mb=0):
+def _register_ext_engine(port, st=None, vram_mb=None):
+    """登记/刷新外部引擎账本。
+
+    ⚠️ vram_mb 默认 None（不是 0）：None = 从 state 的 vram_mb_declared 回填
+    （magi2.free 后归零、下次 gen 前 _touch_engine 要抬回声明值）；只有
+    magi2.free 显式传 0。之前默认 0 导致每次 magi2.gen 的 _touch_engine 都把
+    账本显存清零、总预算对 magi2 失明。
+    """
     try:
         from app import ext_engines
     except Exception:
@@ -476,6 +483,9 @@ def _register_ext_engine(port, st=None, vram_mb=0):
         st = st if st is not None else _read_state(port)
         if not st or not st.get("pid"):
             return
+        if vram_mb is None:
+            declared = st.get("vram_mb_declared")
+            vram_mb = declared if declared is not None else _auto_vram_need_mb()
         paths = st.get("paths") or {}
         ext_engines.register(
             _ext_engine_name(port), kind="sidecar", pid=st.get("pid"),
@@ -691,9 +701,12 @@ def register(registry):
         paths = _resolve_all(model, text_encoder, video_decoder, audio_decoder,
                              vae, tokenizer, models_dir or MAGI2_MODELS)
         st, reused, h = _ensure_server(paths, int(port), int(load_timeout))
-        # 登记声明显存（原来写死 0 → 账本对 magi2 失明，闸门算不出它要占多少）
-        _register_ext_engine(int(st["port"]), st=st,
-                             vram_mb=_auto_vram_need_mb())
+        # 登记声明显存（原来写死 0 → 账本对 magi2 失明，闸门算不出它要占多少）；
+        # 声明值落到 state 里，_touch_engine（/free 后再次 gen）据此抬回账本。
+        _need_mb = _auto_vram_need_mb()
+        if st.get("vram_mb_declared") != _need_mb:
+            st = _write_state({**st, "vram_mb_declared": _need_mb})
+        _register_ext_engine(int(st["port"]), st=st, vram_mb=_need_mb)
         _clean_old_tmp()
         info = {"port": st["port"], "reused": reused,
                 "gpu": h.get("gpu", "?"), "version": h.get("version", "?"),

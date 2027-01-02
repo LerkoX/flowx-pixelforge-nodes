@@ -8,7 +8,8 @@ BLENDS = ("auto", "average", "pin")
 
 
 def valid_frames(n):
-    return n >= 5 and (n - 5) % 17 == 0
+    """17n+5 契约（n>=4 → 73 帧起；5/22/39/56 虽满足同余但不合法）。"""
+    return n >= 73 and (n - 5) % 17 == 0
 
 
 def resolve_longvideo(window_frames=0, window_overlap=0, window_blend="",

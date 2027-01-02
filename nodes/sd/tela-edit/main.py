@@ -36,7 +36,7 @@ def _require(name, source, cast=str):
 
 
 def main():
-    url = param("service_url").rstrip("/")
+    url = _require("service_url", "参数层（推理服务地址）").rstrip("/")
     tok = token()
     ensure_plugin(url, "tela.edit", tok=tok)
 

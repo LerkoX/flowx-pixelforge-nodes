@@ -116,6 +116,45 @@ with tempfile.TemporaryDirectory() as d:
           and info.get("vram_free_mb") == 11000)
 srv.shutdown()
 
+# 外部引擎账本：_touch_engine（gen 前刷新）不得把声明显存清零；只有 free 显式归零
+import types
+calls = []
+class _FakeExt:
+    @staticmethod
+    def register(name, **kw):
+        calls.append((name, kw))
+        return {"name": name, **kw}
+with tempfile.TemporaryDirectory() as d:
+    old_state = m.STATE_FILE
+    m.STATE_FILE = os.path.join(d, "state.json")
+    m._write_state({"pid": os.getpid(), "port": 8799, "fingerprint": "x",
+                    "vram_mb_declared": 8338})
+    fake_app = types.ModuleType("app")
+    fake_app.ext_engines = _FakeExt
+    old_app = sys.modules.get("app")
+    old_ext = sys.modules.get("app.ext_engines")
+    sys.modules["app"] = fake_app
+    sys.modules["app.ext_engines"] = _FakeExt
+    try:
+        calls.clear()
+        m._touch_engine(8799)
+        check("_touch_engine 回填 vram_mb_declared（不清零）",
+              len(calls) == 1 and calls[0][1].get("vram_mb") == 8338)
+        calls.clear()
+        m._register_ext_engine(8799, vram_mb=0)
+        check("free 显式归零 vram_mb",
+              len(calls) == 1 and calls[0][1].get("vram_mb") == 0)
+    finally:
+        m.STATE_FILE = old_state
+        if old_app is None:
+            sys.modules.pop("app", None)
+        else:
+            sys.modules["app"] = old_app
+        if old_ext is None:
+            sys.modules.pop("app.ext_engines", None)
+        else:
+            sys.modules["app.ext_engines"] = old_ext
+
 print()
 if FAILED:
     print("FAILED:", FAILED); sys.exit(1)

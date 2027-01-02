@@ -18,7 +18,7 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "_tools"))
-sys.path.insert(0, os.path.join(ROOT, "tela-load"))  # 复用其 flowx_client 副本
+sys.path.insert(0, os.path.join(ROOT, "nodes", "sd", "tela-load"))  # 复用其 flowx_client 副本
 
 PORT = 8199
 BASE = f"http://127.0.0.1:{PORT}"
@@ -50,7 +50,7 @@ def run_node(node_dir, params, expect_name, expect_inputs_keys):
     for k, v in params.items():
         env[f"FLOWX_PARAM_{k.upper()}"] = str(v)
     r = subprocess.run(
-        [sys.executable, os.path.join(ROOT, node_dir, "main.py")],
+        [sys.executable, os.path.join(ROOT, "nodes", "sd", node_dir, "main.py")],
         capture_output=True, text=True, timeout=120, env=env)
     if r.returncode != 0:
         print(f"  [{node_dir}] rc={r.returncode}\n{r.stdout[-800:]}\n"
@@ -73,9 +73,9 @@ print("== 1. tela-load ==", flush=True)
 sub = run_node("tela-load", {
     "service_url": BASE, "service_token": "stub-tok",
     "checkpoint": "minimax-h3-ref2va-int4.safetensors",
-    "quant": "dit=w4a8", "vram_budget": "auto", "lora": "", "spark": 1,
+    "quant": "dit=w4a8", "vram_budget": "auto", "lora_spec": "", "spark": 1,
     "extra_flags": "", "port": 8765, "load_timeout": 600,
-}, "tela.load", ["checkpoint", "quant", "vram_budget", "lora", "spark",
+}, "tela.load", ["checkpoint", "quant", "vram_budget", "lora_spec", "spark",
                  "extra_flags", "port", "load_timeout"])
 print(f"  inputs ok: checkpoint={sub['inputs']['checkpoint']} "
       f"spark={sub['inputs']['spark']}", flush=True)
@@ -85,11 +85,12 @@ sub = run_node("tela-gen", {
     "service_url": BASE,
     "prompt": "a cat walking on wooden floor, natural lighting",
     "size": "0.92mp", "frames": 73, "seed": 42, "cfg": 1.0,
-}, "tela.gen", ["prompt", "size", "frames", "seed", "cfg"])
+    "sampler": "lcm", "steps": 6, "ref_mp": 0.92, "crf": 16,
+}, "tela.gen", ["prompt", "size", "frames", "seed", "cfg",
+                "sampler", "steps", "ref_mp", "crf"])
 assert "image" not in sub["inputs"], "可选 image 不应进 inputs"
 assert "guide" not in sub["inputs"], "可选 guide 不应进 inputs"
 assert "audio" not in sub["inputs"], "可选 audio 不应进 inputs"
-assert "sampler" not in sub["inputs"], "空 sampler 不应进 inputs"
 print(f"  inputs ok: prompt={sub['inputs']['prompt'][:32]}... "
       f"frames={sub['inputs']['frames']} seed={sub['inputs']['seed']}",
       flush=True)
@@ -97,6 +98,8 @@ print(f"  inputs ok: prompt={sub['inputs']['prompt'][:32]}... "
 print("== 3. tela-gen（带 guide+shift+window）==", flush=True)
 sub = run_node("tela-gen", {
     "service_url": BASE, "guide": "a" * 32, "prompt": "swap the person",
+    "size": "0.92mp", "frames": 141, "seed": 42, "cfg": 1.0,
+    "ref_mp": 0.92, "crf": 16,
     "shift": "6/3", "window_frames": 141, "window_overlap": 39,
     "window_blend": "average", "sampler": "euler", "steps": 25,
 }, "tela.gen", ["guide", "shift", "sampler", "steps"])

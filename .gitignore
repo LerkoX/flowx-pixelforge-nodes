@@ -7,3 +7,6 @@ node_modules/
 # vibe 工作流 worktree 落点
 /.flowx/
 .pi-vibe/
+
+# 冒烟测试本地产物（stub-obj）
+stub-obj

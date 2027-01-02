@@ -34,7 +34,7 @@ def _opt(name):
 
 
 def main():
-    url = param("service_url").rstrip("/")
+    url = _require("service_url", "参数层（推理服务地址）").rstrip("/")
     pbase = host_base(url)
     tok = token()
     # F1 设计：返回实际算子名（<基名>@<内容hash>）——必须用它提交 job，

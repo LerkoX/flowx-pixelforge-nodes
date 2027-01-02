@@ -166,5 +166,9 @@ def main():
     return 1 if FAIL else 0
 
 
+def test_seedance_wan_split():
+    assert main() == 0
+
+
 if __name__ == "__main__":
     sys.exit(main())

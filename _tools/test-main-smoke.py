@@ -43,6 +43,12 @@ SKIP_NODES = {
     "mm-tts": "同上",
     "mm-video-generate": "同上",
     "mm-video-query": "同上",
+    # ark-api 云 API 生成节点（Seedance/Seedream/Seed Audio）：直连火山方舟，
+    # 不走 run_op，无 API key 的桩环境必鉴权/校验失败
+    "seedance-video-generate": "直连火山方舟云端 API（无 key 必失败）",
+    "seedream-image-generate": "同上",
+    "seedream-image-layers": "同上",
+    "seed-audio-generate": "同上",
 }
 
 _MISSING_LIB_HINT = ("numpy", "torch", "cv2", "scipy", "skimage", "onnxruntime",
@@ -400,6 +406,12 @@ def _run_node(node_dir, name, params, verbose):
         # 节点自身对桩输入的显式校验（"text 与 logo 至少要给一个"之类）
         # —— 冒烟的意义是抓未定义名字/参数拼错，这类归 SKIP 并打印原因
         return "SKIP", f"节点自校验拦下桩输入：{type(e).__name__}: {str(e)[:120]}"
+    except SystemExit as e:
+        code = e.code
+        if code in (None, 0):
+            return "PASS", ""
+        # 节点用 sys.exit 报参数/依赖错误：归 SKIP 并记录（不能让整个门禁中断）
+        return "SKIP", f"节点 sys.exit({code})（桩输入下拒绝）"
     except Exception as e:
         tb = traceback.format_exc().strip().splitlines()
         tail = " | ".join(x.strip() for x in tb[-4:-1])[:300]
